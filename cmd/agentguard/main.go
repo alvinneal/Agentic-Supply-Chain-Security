@@ -33,6 +33,7 @@ Usage:
   agentguard versions NAME
   agentguard diff NAME [NUMBER] [-- COMMAND ARGS...]
   agentguard rollback NAME [NUMBER]
+  agentguard start [--osv DIR] AGENT ARGS...
 
   approve   show what the command would start and ask you to accept it
   run       check that nothing has changed since, then start it. Put this into
@@ -44,6 +45,8 @@ Usage:
             what the command would start now
   rollback  put a version back as it was, by default the one approved last. What
             it replaces is moved aside, not deleted
+  start     start an agent, such as claude, only if its plugins, hooks, skills and
+            instruction files are as you approved them. It asks about others
 
 Options of approve. Without any, a server can read its own files and the
 system's, write to a folder of its own, and has no network:
@@ -81,13 +84,7 @@ func main() {
 		fail(err)
 	}
 	g := &guard{out: os.Stdout, state: os.Getenv("XDG_STATE_HOME")}
-	g.env = sbom.Env{Home: home, Path: os.Getenv("PATH"), NpmCache: os.Getenv("npm_config_cache"), UVCache: os.Getenv("UV_CACHE_DIR"), UVTools: os.Getenv("UV_TOOL_DIR")}
-	if d := os.Getenv("XDG_CACHE_HOME"); g.env.UVCache == "" && d != "" {
-		g.env.UVCache = filepath.Join(d, "uv")
-	}
-	if d := os.Getenv("XDG_DATA_HOME"); g.env.UVTools == "" && d != "" {
-		g.env.UVTools = filepath.Join(d, "uv", "tools")
-	}
+	g.env = sbom.NewEnv(home, os.Getenv)
 	g.config = filepath.Dir(dialog.Path(os.Getenv("XDG_CONFIG_HOME"), home))
 	if g.state == "" {
 		g.state = filepath.Join(home, ".local", "state")
@@ -140,6 +137,14 @@ func (g *guard) do(args []string) (int, error) {
 			return 0, errUsage
 		}
 		return 0, g.kill(args[1], args[0] == "stop")
+	case "start":
+		f, osv := flag.NewFlagSet("", flag.ContinueOnError), ""
+		f.SetOutput(io.Discard)
+		f.StringVar(&osv, "osv", "", "")
+		if f.Parse(args[1:]) != nil || f.NArg() == 0 {
+			return 0, errUsage
+		}
+		return g.startAgent(f.Args(), osv)
 	case "versions", "diff", "rollback":
 		if len(args) < 2 || !nameRE.MatchString(args[1]) {
 			return 0, errUsage
@@ -167,14 +172,24 @@ func (g *guard) do(args []string) (int, error) {
 }
 
 // plan looks at what a command would start.
-func (g *guard) plan(name string, argv []string) (*sbom.Report, *sbom.Launch, error) {
+func (g *guard) plan(name string, argv []string) (*sbom.Report, *launch, error) {
 	cwd, _ := os.Getwd()
 	v := sbom.Server{ID: "launch/" + name, Name: name, Command: argv[0], Args: argv[1:], Cwd: cwd, AnyCwd: true}
-	return sbom.PlanLaunch(sbom.Host(), g.env, v)
+	if isDocker(argv) {
+		return g.planContainer(v)
+	}
+	rep, l, err := sbom.PlanLaunch(sbom.Host(), g.env, v)
+	return rep, &launch{Launch: l}, err
+}
+
+// launch is how a server is started: in the sandbox, or in a container.
+type launch struct {
+	*sbom.Launch
+	box *container
 }
 
 // examine also compares it with the approval.
-func (g *guard) examine(name string, argv []string) (*sbom.Report, *sbom.Launch, *sbom.Approvals, *sbom.Status, error) {
+func (g *guard) examine(name string, argv []string) (*sbom.Report, *launch, *sbom.Approvals, *sbom.Status, error) {
 	rep, l, err := g.plan(name, argv)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -197,35 +212,34 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	if err != nil {
 		return err
 	}
+	inner := rep // the report about its code
+	var imageErr error
+	if c := l.box; c != nil {
+		if len(p.Read)+len(p.Write)+len(p.Env) > 0 {
+			return errors.New("give folders and variables of a container in the docker command (-v, -e)")
+		}
+		p.Read, p.Write, p.Env = c.read, c.write, c.env
+		if inner, imageErr = g.contents(c); imageErr != nil {
+			inner = &sbom.Report{Results: make([]sbom.Result, 1)}
+		}
+	}
 	if err := g.checkPermissions(p, l); err != nil {
 		return err
 	}
 	if osv != "" {
-		var open []*os.File
-		defer func() {
-			for _, f := range open {
-				f.Close()
-			}
-		}()
-		err := rep.CheckVulnerabilities(func(name string) (io.ReaderAt, int64, error) {
-			f, err := os.Open(filepath.Join(osv, name))
-			if err != nil {
-				return nil, 0, err
-			}
-			open = append(open, f)
-			st, err := f.Stat()
-			return f, st.Size(), err
-		})
-		if err != nil {
+		if err := checkOSV(inner, osv); err != nil {
 			return err
 		}
 	}
-	rep.CheckCode()
+	inner.CheckCode()
 	a, err := dialog.Read(g.approvals())
 	if err != nil {
 		return err
 	}
 	s := a.Compare(rep)[0]
+	if l.box != nil && imageErr == nil {
+		s.Malware = sbom.NewApprovals().Compare(inner)[0].Malware
+	}
 	if len(s.Malware) > 0 {
 		return fmt.Errorf("%s contains known malware (%s) and cannot be approved", name, strings.Join(s.Malware, ", "))
 	}
@@ -240,37 +254,43 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	before := current(l0, a)
 	err = dialog.Confirm("Let this start as it is now?", func(w io.Writer) {
 		dialog.ShowStatus(w, s, true)
-		if s.State == "changed" {
-			g.showUpdate(w, before, l, v.Main)
+		if l.box != nil {
+			showImage(w, l.box, inner, imageErr)
+		} else if s.State == "changed" {
+			g.showUpdate(w, before, l.Launch, v.Main)
 		}
 		strong, files := 0, map[string]bool{}
-		for _, f := range rep.Code {
+		for _, f := range inner.Code {
 			if f.Strong && !files[f.Dir+f.File+f.What] {
 				strong++
 				files[f.Dir+f.File+f.What] = true
 			}
 		}
-		fmt.Fprintf(w, "  read %d code files: %d warnings", rep.CodeChecked.Files, strong)
-		if n := len(rep.CodeChecked.Gaps); n > 0 {
+		fmt.Fprintf(w, "  read %d code files: %d warnings", inner.CodeChecked.Files, strong)
+		if n := len(inner.CodeChecked.Gaps); n > 0 {
 			fmt.Fprintf(w, "; %d packages have parts it cannot read, such as compiled files", n)
 		}
 		fmt.Fprintln(w, "\n  (this only finds known tricks, so no warning does not mean harmless)")
-		fmt.Fprintf(w, "  %d packages and programs\n", len(rep.Results[0].Packages))
+		fmt.Fprintf(w, "  %d packages and programs\n", len(inner.Results[0].Packages))
 		fmt.Fprintf(w, "  it starts: %s\n", dialog.Clean(l.Argv[0]))
-		if c := rep.Checked; c == nil {
+		if c := inner.Checked; c == nil {
 			fmt.Fprintln(w, "  not checked for known malware and vulnerabilities: add --osv for that")
 		} else {
 			n := map[string]int{}
-			for _, v := range rep.Vulnerabilities {
+			for _, v := range inner.Vulnerabilities {
 				n[v.Severity]++
 			}
-			fmt.Fprintf(w, "  known vulnerabilities: %d critical, %d high, %d others; no known malware\n", n["critical"], n["high"], len(rep.Vulnerabilities)-n["critical"]-n["high"])
+			fmt.Fprintf(w, "  known vulnerabilities: %d critical, %d high, %d others; no known malware\n", n["critical"], n["high"], len(inner.Vulnerabilities)-n["critical"]-n["high"])
 			for _, x := range c.Gaps {
 				fmt.Fprintln(w, "  gap: "+dialog.Clean(x))
 			}
 		}
 		fmt.Fprintln(w, "\nIt will be allowed to:")
-		for _, line := range describe(p) {
+		can := describe(p)
+		if l.box != nil {
+			can = describeContainer(l.box, p)
+		}
+		for _, line := range can {
 			fmt.Fprintln(w, "  "+dialog.Clean(line))
 		}
 	})
@@ -286,7 +306,10 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	}
 	defer lock.Close()
 	if keepErr == nil {
-		v.Folders, keepErr = g.copyFiles(l)
+		v.Folders, keepErr = g.copyFiles(l.Launch)
+	}
+	if l.box != nil {
+		keepErr = errors.New("Docker keeps images itself, until you remove them")
 	}
 	// Were the files changed while the question was on the screen, or while
 	// they were copied? Only what was shown is approved.
@@ -323,6 +346,27 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	return nil
 }
 
+func checkOSV(rep *sbom.Report, dir string) error {
+	var open []*os.File
+	defer func() {
+		for _, f := range open {
+			f.Close()
+		}
+	}()
+	return rep.CheckVulnerabilities(func(name string) (io.ReaderAt, int64, error) {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			return nil, 0, err
+		}
+		open = append(open, f)
+		st, err := f.Stat()
+		if err != nil {
+			return nil, 0, err
+		}
+		return f, st.Size(), nil
+	})
+}
+
 func describe(p *sbom.Permissions) []string {
 	out := []string{"read its own files and those of the system, and write to a folder of its own"}
 	if p.Net {
@@ -347,7 +391,7 @@ func describe(p *sbom.Permissions) []string {
 
 // checkPermissions makes paths absolute, and refuses those that would let a
 // server out of the sandbox.
-func (g *guard) checkPermissions(p *sbom.Permissions, l *sbom.Launch) error {
+func (g *guard) checkPermissions(p *sbom.Permissions, l *launch) error {
 	home, err := filepath.EvalSymlinks(g.env.Home)
 	if err != nil {
 		return err
@@ -430,7 +474,12 @@ func (g *guard) run(name string, argv []string) (int, error) {
 	if err := g.checkPermissions(s.Allow, l); err != nil {
 		return refuse(err.Error())
 	}
-	b, err := g.box(name, l, s.Allow)
+	var b *box
+	if l.box != nil {
+		b, err = g.containerBox(name, l.box, s.Allow)
+	} else {
+		b, err = g.box(name, l.Launch, s.Allow)
+	}
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -445,6 +494,7 @@ type box struct {
 	Net   bool
 	Read  []string
 	Write []string
+	Name  string // of a container: there Docker is the sandbox
 }
 
 func (g *guard) box(name string, l *sbom.Launch, p *sbom.Permissions) (*box, error) {
@@ -544,7 +594,17 @@ func (g *guard) supervise(name string, b *box) (int, error) {
 	err := keepFiles()
 	var p *os.Process
 	if err == nil {
-		p, err = startBox(b)
+		if b.Name != "" {
+			p, err = startContainer(b)
+			defer func() {
+				if err := g.removeContainer(b.Argv[0], b.Name); err != nil {
+					g.log(name, "may still run", err.Error())
+					fmt.Fprintf(os.Stderr, "agentguard: %s may still run: %s\n", name, dialog.Clean(err.Error()))
+				}
+			}()
+		} else {
+			p, err = startBox(b)
+		}
 	}
 	if err != nil {
 		g.log(name, "refused", err.Error())
@@ -623,6 +683,9 @@ func (g *guard) kill(name string, stop bool) error {
 			return err
 		}
 		g.log(what, "stopped", "")
+		if err := g.stopContainers(filepath.Base(file)); err != nil {
+			return fmt.Errorf("%s will not start again, but a container may still run: %w", what, err)
+		}
 		fmt.Fprintf(g.out, "%s is stopped and will not start again until: agentguard resume %s\n", what, name)
 		return nil
 	}

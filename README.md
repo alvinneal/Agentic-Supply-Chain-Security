@@ -180,6 +180,60 @@ read, and reach programs on this computer. Values of variables are never stored.
 and keeps them from starting until `agentguard resume`, which asks you. Starts,
 refusals and stops are recorded in `~/.local/state/agentsbom/launch.log`.
 
+#### Servers in containers
+
+`agentguard` also starts servers that are given as `docker run ...`:
+
+```sh
+./agentguard approve --osv ~/.cache/osv files -- docker run -i --rm -v ~/Documents/reports:/data:ro mcp/filesystem /data
+```
+
+It never runs that command as it is. It reads the options, and builds its own
+command: the image by the ID you approved, never a newer one with the same tag,
+without any special rights, without a way to gain them, and without network unless
+you approve it with `--net`. Folders and variables are taken from `-v`, `--mount`
+and `-e`, and shown before you approve. It looks into the image for known malware
+and suspicious code first, without running it.
+
+Options that open a way out are refused, such as `--privileged`, `--cap-add`,
+`--network host`, `--device`, `--pid` and `--security-opt`, and so is every option
+it does not know. A folder must be yours, and must not be your whole home folder or
+lead to Docker itself. `agentguard stop` removes the container, even if
+`agentguard` itself was killed. Limits:
+
+- Only `docker run` with a Docker on this computer, not podman or compose.
+- An image that changes its user or the owner of files when it starts will fail,
+  because it has no rights for that. On Linux, a container that is given folders
+  runs with your user ID, unless the command has `--user`.
+- Docker, and the Linux kernel it uses, are trusted.
+- No copy is made for a rollback: Docker keeps an old image until you remove it.
+  Give it its old tag again with `docker tag`, and approve it.
+
+#### Start an agent only with approved plugins
+
+Plugins, hooks, skills and instruction files are loaded by the agent itself, so
+they are checked before it starts:
+
+```sh
+./agentguard start claude
+alias claude='agentguard start claude'   # to do it always
+```
+
+This knows `claude`, `codex`, `gemini`, `cursor`, `copilot` and `opencode`. It looks
+at everything the agent would load for you and in the current folder. If all of it
+is approved, the agent starts. Otherwise it shows what is new or changed and asks;
+without a terminal it refuses. So a project you just downloaded cannot run its hooks
+before you have seen them. The approvals are the same as those of
+`agentsbom --addons --approve`. Limits:
+
+- It checks, but does not lock in: an approved plugin and its hooks run with all
+  your rights, like the agent.
+- What changes while the agent runs is noticed at its next start.
+- An agent started without `agentguard`, such as from an editor, is not checked.
+- The agent's own memory (`MEMORY.md`) changes all the time, so it is only counted.
+- The program of the agent itself, and the MCP servers in its settings, are not
+  part of this. Start servers with `agentguard run`.
+
 #### See what an update changed, and go back
 
 Every approval keeps a copy of the server's files. If an update changes them, the
@@ -224,7 +278,7 @@ The sandbox needs Linux 6.2 or later with Landlock, on amd64 or arm64, or macOS.
 On Linux it uses Landlock and seccomp, on macOS `sandbox-exec`. Limits:
 
 - It covers only servers that are started through `agentguard`. Remote servers,
-  servers in containers, plugins, hooks and the agent's own tools are not.
+  servers that plugins bring, hooks and the agent's own tools are not.
 - On macOS a server can read the arguments and environment variables of your
   other programs, which can include keys. It can also leave a process behind that
   the kill switch does not reach; that process stays in the sandbox. Linux
@@ -366,8 +420,9 @@ An SBOM says what is there. It does not say that it is safe.
   system with the same methods as Thrianta's `fsview.FS`. `FindAddons` and
   `ScanAddons` do the same for add-ons.
 - `cmd/agentsbom/`: the command that reports. It never starts anything.
-- `cmd/agentguard/`: the command that starts servers, with the sandboxes, and
-  keeps, compares and restores their versions.
+- `cmd/agentguard/`: the command that starts servers and agents, with the
+  sandboxes, and keeps, compares and restores versions of servers. Set
+  `AGENTGUARD_DOCKER=1` to test it with the real Docker as well.
 - `internal/dialog/`: the approvals file and the question in the terminal.
 
 Only the Go standard library is used. Run the tests with `go test ./...`.

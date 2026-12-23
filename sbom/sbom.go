@@ -116,6 +116,7 @@ type Env struct {
 	Config        string // default: Home/.config
 	OllamaModels  string // searched besides the usual folders
 	HuggingFace   string // default: Home/.cache/huggingface/hub
+	Project       string // look only at this project, not at all that Claude Code knows
 	HashModels    bool   // also check large model files, which takes long
 }
 

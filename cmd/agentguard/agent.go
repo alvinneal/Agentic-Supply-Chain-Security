@@ -1,0 +1,142 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/alvinneal/Agentic-Supply-Chain-Security/internal/dialog"
+	"github.com/alvinneal/Agentic-Supply-Chain-Security/sbom"
+)
+
+// Programs of agents, and the names their add-ons are listed under.
+var agents = map[string]string{
+	"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "cursor": "Cursor", "cursor-agent": "Cursor", "copilot": "GitHub Copilot", "opencode": "OpenCode",
+}
+
+var execAgent = syscall.Exec // a test replaces it
+
+// startAgent checks what an agent would load, and then becomes that agent.
+func (g *guard) startAgent(argv []string, osv string) (int, error) {
+	name := filepath.Base(argv[0])
+	agent := agents[name]
+	if agent == "" {
+		return 0, fmt.Errorf("%s is not an agent whose add-ons are known", name)
+	}
+	refuse := func(why string) (int, error) {
+		g.log(name, "refused", why)
+		fmt.Fprintf(os.Stderr, "agentguard: %s was not started: %s\n", name, dialog.Clean(why))
+		return 3, nil
+	}
+	program, err := g.find(argv[0])
+	if err != nil {
+		return 0, err
+	}
+	if g.stopped(name) {
+		return refuse("it is stopped (agentguard resume)")
+	}
+	a, err := dialog.Read(g.approvals())
+	if err != nil {
+		return refuse(err.Error())
+	}
+	rep, err := g.addons(osv)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	open, memory, bad := openAddons(a, rep, agent)
+	if bad != "" {
+		return refuse(bad)
+	}
+	if len(open) > 0 {
+		rep.CheckCode()
+		open, _, _ = openAddons(a, rep, agent) // with what that found
+		err := dialog.Confirm(fmt.Sprintf("Approve these %d as they are now, and start %s?", len(open), name), func(w io.Writer) {
+			fmt.Fprintf(w, "%s would load these, which are new or changed:\n", agent)
+			for _, s := range open {
+				dialog.ShowStatus(w, s, false)
+			}
+			if osv == "" {
+				fmt.Fprintln(w, "Not checked for known malware: add --osv for that.")
+			}
+		})
+		if err != nil {
+			for _, s := range open {
+				dialog.ShowStatus(os.Stderr, s, false)
+			}
+			return refuse(fmt.Sprintf("%d of its add-ons are new or changed: %s", len(open), err))
+		}
+		if err := a.Approve(open, time.Now()); err != nil {
+			return refuse(err.Error())
+		}
+		// Were they changed while the question was on the screen?
+		if rep, err = g.addons(""); err != nil {
+			return refuse(err.Error())
+		}
+		if l, _, _ := openAddons(a, rep, agent); len(l) > 0 {
+			return refuse(l[0].Name + " changed in the meantime, so nothing was approved")
+		}
+		if err := dialog.Write(g.approvals(), a); err != nil {
+			return refuse(err.Error())
+		}
+		g.log(name, "approved", fmt.Sprintf("%d add-ons", len(open)))
+	}
+	if memory > 0 {
+		fmt.Fprintf(os.Stderr, "agentguard: note: %d files with the agent's own memory are not checked\n", memory)
+	}
+	g.log(name, "started", "")
+	return 0, execAgent(program, argv, os.Environ())
+}
+
+func (g *guard) addons(osv string) (*sbom.Report, error) {
+	env := g.env
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	if env.Project, err = filepath.EvalSymlinks(cwd); err != nil {
+		return nil, err
+	}
+	rep := sbom.ScanAddons(sbom.Host(), env, sbom.FindAddons(sbom.Host(), env), nil)
+	if osv != "" {
+		if st, err := os.Stat(osv); err != nil || !st.IsDir() {
+			return nil, errors.New("the folder for --osv does not exist")
+		}
+		if err := checkOSV(rep, osv); err != nil {
+			return nil, err
+		}
+	}
+	return rep, nil
+}
+
+// openAddons returns what an agent uses that is not approved. An agent
+// changes its memory all the time, so that is only named.
+func openAddons(a *sbom.Approvals, rep *sbom.Report, agent string) (open []sbom.Status, memory int, bad string) {
+	own := map[string]bool{}
+	for _, x := range rep.Addons {
+		if x.Kind == "instructions" && filepath.Base(x.Package.Dir) == "MEMORY.md" && slices.ContainsFunc(x.Notes, func(n string) bool { return strings.HasPrefix(n, "written by the agent itself") }) {
+			own[x.Name] = true
+		}
+	}
+	for _, s := range a.Compare(rep) {
+		// Some files are read by several agents, which are not named one by one.
+		if !slices.ContainsFunc(s.Agents, func(n string) bool { return n == agent || strings.HasPrefix(n, "agents that read ") }) {
+			continue
+		}
+		switch {
+		case len(s.Malware) > 0:
+			bad = fmt.Sprintf("%s contains known malware (%s)", s.Name, strings.Join(s.Malware, ", "))
+		case s.State == "approved":
+		case s.Kind == "instructions" && own[s.Name]:
+			memory++
+		default:
+			open = append(open, s)
+		}
+	}
+	return open, memory, bad
+}

@@ -31,6 +31,8 @@ func TestMain(m *testing.M) {
 		case "sleep":
 			exec.Command(os.Args[0], "beat", os.Args[2]).Start() // must not survive
 			time.Sleep(time.Minute)
+		case "escape":
+			escape()
 		case "beat":
 			for {
 				f, _ := os.OpenFile(os.Getenv("HOME")+"/beat", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

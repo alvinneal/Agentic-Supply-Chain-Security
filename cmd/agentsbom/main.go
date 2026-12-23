@@ -54,19 +54,7 @@ network is not used.
 
 func main() {
 	home, _ := os.UserHomeDir()
-	env := sbom.Env{Home: home, Path: os.Getenv("PATH"), NpmCache: os.Getenv("npm_config_cache"),
-		UVCache: os.Getenv("UV_CACHE_DIR"), UVTools: os.Getenv("UV_TOOL_DIR")}
-	env.ClaudeDir, env.ClaudePlugins, env.Config = os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("CLAUDE_CODE_PLUGIN_CACHE_DIR"), os.Getenv("XDG_CONFIG_HOME")
-	env.OllamaModels, env.HuggingFace = os.Getenv("OLLAMA_MODELS"), os.Getenv("HF_HUB_CACHE")
-	if d := os.Getenv("HF_HOME"); env.HuggingFace == "" && d != "" {
-		env.HuggingFace = filepath.Join(d, "hub")
-	}
-	if d := os.Getenv("XDG_CACHE_HOME"); env.UVCache == "" && d != "" {
-		env.UVCache = filepath.Join(d, "uv")
-	}
-	if d := os.Getenv("XDG_DATA_HOME"); env.UVTools == "" && d != "" {
-		env.UVTools = filepath.Join(d, "uv", "tools")
-	}
+	env := sbom.NewEnv(home, os.Getenv)
 	err := run(os.Args[1:], os.Stdin, os.Stdout, env)
 	if errors.Is(err, errUsage) {
 		fmt.Fprint(os.Stderr, usage)

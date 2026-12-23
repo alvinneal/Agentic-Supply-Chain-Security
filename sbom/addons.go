@@ -771,6 +771,12 @@ func (x *finder) skills() {
 
 // projects lists the folders Claude Code was used in, except the home folder.
 func (x *finder) projects() []string {
+	if x.env.Project != "" {
+		if x.aboveHome(x.env.Project) {
+			return nil
+		}
+		return []string{path.Clean(x.env.Project)}
+	}
 	config := path.Join(x.env.Home, ".claude.json")
 	if x.env.ClaudeDir != "" {
 		config = path.Join(x.claude, ".claude.json")
