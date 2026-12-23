@@ -1,0 +1,9 @@
+/agentsbom
+/agentguard
+/dist/
+*.test
+*.out
+*.cdx.json
+.env
+.env.*
+.DS_Store
