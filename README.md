@@ -449,6 +449,9 @@ An SBOM says what is there. It does not say that it is safe.
 
 ## Layout
 
+How it works inside, and how to extend it, is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 - `sbom/`: the library. `Scan` takes a list of servers and a read-only file
   system with the same methods as Thrianta's `fsview.FS`. `FindAddons` and
   `ScanAddons` do the same for add-ons.
