@@ -329,6 +329,11 @@ func show(out io.Writer, rep *sbom.Report, packages bool) error {
 		}
 		if !r.Resolved {
 			lines = []string{"not resolved: " + r.Reason}
+			for _, n := range r.Notes {
+				if strings.HasPrefix(n, "WARNING: ") {
+					lines = append(lines, n)
+				}
+			}
 		}
 		for _, d := range r.Planned {
 			if p := rep.Planned[d]; p.Name != "" {

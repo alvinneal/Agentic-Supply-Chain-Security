@@ -899,6 +899,9 @@ func (s *scanner) addAddons(rep *Report, addons []*Addon) {
 				a.gap("%s: files could not be fingerprinted: %v", p.Label(), err)
 			}
 		}
+		if n := sourceNote(a.Kind, a.Package.Resolved); n != "" {
+			a.Notes = append(a.Notes, strings.Replace(n, "from ", "it was installed from ", 1))
+		}
 		a.Gaps, a.Notes = uniq(a.Gaps), uniq(a.Notes)
 		rep.Addons = append(rep.Addons, a)
 	}

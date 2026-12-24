@@ -23,6 +23,8 @@ type target struct {
 	start []string
 	dir   string // working directory, if the command sets one
 
+	from []string // warnings about where its installer downloads from
+
 	planned []*Package // not on this machine; set along with an error too
 }
 
@@ -56,11 +58,25 @@ func planned(typ string, specs []string) []*Package {
 				}
 			}
 		}
+		if p.Name == "" { // only for where it comes from; without passwords
+			if _, u, ok := strings.Cut(spec, " @ "); ok {
+				spec = u
+			} else if i := strings.Index(spec, "@"); i > 0 && strings.Contains(spec[i:], "://") && !strings.Contains(spec[:i], ":") {
+				spec = spec[i+1:]
+			}
+			if typ == "npm" && githubRE.MatchString(spec) {
+				spec = "https://github.com/" + strings.TrimPrefix(spec, "github:")
+			}
+			p.Resolved = publicURL(spec)
+		}
 		p.Dir = "not downloaded: " + typ + " " + p.Name + "@" + p.Version
 		out = append(out, p)
 	}
 	return out
 }
+
+// npm takes "user/repository" to be on GitHub.
+var githubRE = regexp.MustCompile(`^(github:)?[A-Za-z0-9_-]+/[A-Za-z0-9._-]+(#[^\s]*)?$`)
 
 var exactVersionRE = regexp.MustCompile(`^v?\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$`)
 
@@ -384,14 +400,34 @@ func (s *scanner) aboveHome(d string) bool {
 // project, then one installed globally, then the npx cache.
 func (s *scanner) npx(args []string, cwd string) (target, error) {
 	t, odd, err := s.npxArgs(args, cwd)
+	if err != nil { // the lockfile says where an installed one came from
+		t.from = s.npmIndexes(registryOptions(args), cwd)
+	}
 	if odd {
 		// What follows an unknown option can be its value, even a password,
 		// and not a package. It must not be shown.
 		for _, p := range t.planned {
-			p.Name, p.Version, p.Dir = "", "", "not downloaded: npm"
+			p.Name, p.Version, p.Resolved, p.Dir = "", "", "", "not downloaded: npm"
 		}
 	}
 	return t, err
+}
+
+// registryOptions returns the values of --registry and --@scope:registry
+// before the package.
+func registryOptions(args []string) []string {
+	var out []string
+	for i := 0; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
+		f, val, ok := strings.Cut(args[i], "=")
+		if !ok && (npxValue[f] || f == "-p" || f == "--package" || f == "-c" || f == "--call") && i+1 < len(args) {
+			i++
+			val = args[i]
+		}
+		if strings.HasSuffix(f, "registry") {
+			out = append(out, val)
+		}
+	}
+	return out
 }
 
 func (s *scanner) npxArgs(args []string, cwd string) (t target, odd bool, err error) {

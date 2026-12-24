@@ -1,6 +1,9 @@
 package sbom
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // NewEnv takes the folders that programs use from environment variables.
 func NewEnv(home string, get func(string) string) Env {
@@ -15,6 +18,10 @@ func NewEnv(home string, get func(string) string) Env {
 	}
 	if d := get("XDG_DATA_HOME"); env.UVTools == "" && d != "" {
 		env.UVTools = filepath.Join(d, "uv", "tools")
+	}
+	env.Indexes = map[string]string{}
+	for _, k := range strings.Fields("npm_config_registry NPM_CONFIG_REGISTRY " + pipIndexes + " " + uvIndexes) {
+		env.Indexes[k] = get(k)
 	}
 	return env
 }

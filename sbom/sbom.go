@@ -111,13 +111,14 @@ type Env struct {
 	UVCache  string // default: Home/.cache/uv
 	UVTools  string // default: Home/.local/share/uv/tools
 
-	ClaudeDir     string // default: Home/.claude
-	ClaudePlugins string // default: ClaudeDir/plugins
-	Config        string // default: Home/.config
-	OllamaModels  string // searched besides the usual folders
-	HuggingFace   string // default: Home/.cache/huggingface/hub
-	Project       string // look only at this project, not at all that Claude Code knows
-	HashModels    bool   // also check large model files, which takes long
+	ClaudeDir     string            // default: Home/.claude
+	ClaudePlugins string            // default: ClaudeDir/plugins
+	Config        string            // default: Home/.config
+	OllamaModels  string            // searched besides the usual folders
+	HuggingFace   string            // default: Home/.cache/huggingface/hub
+	Project       string            // look only at this project, not at all that Claude Code knows
+	Indexes       map[string]string // variables that say where to download from
+	HashModels    bool              // also check large model files, which takes long
 }
 
 type scanner struct {
@@ -192,6 +193,9 @@ func (s *scanner) examine(v Server, declared map[string]bool, rep *Report) (Resu
 			s.addEnv(&r, t.env)
 		}
 	}
+	r.Notes = append(r.Notes, t.from...)
+	s.checkOrigin(&r, rep)
+	r.Notes = uniq(r.Notes)
 	if v.Off {
 		r.Notes = append(r.Notes, "turned off, with the add-on that brings it")
 	}

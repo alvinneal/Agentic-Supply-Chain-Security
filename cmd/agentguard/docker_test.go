@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/alvinneal/Agentic-Supply-Chain-Security/sbom"
 )
 
 func TestDockerLine(t *testing.T) {
@@ -265,4 +267,31 @@ func TestContainer(t *testing.T) {
 	os.Symlink(x.home+"/.ssh", x.home+"/link")
 	x.code(3, with("run", cmd)...)
 	x.fails("in the docker command", append([]string{"approve", "--read", x.home + "/data/in"}, cmd...)...)
+}
+
+// The image is later looked at by its ID, which does not say where it is from.
+func TestImageSource(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no shell here")
+	}
+	x := setup(t)
+	docker := t.TempDir() + "/docker"
+	script := "#!/bin/sh\ncase $1 in context) echo unix:///nowhere.sock;; image) echo sha256:" + strings.Repeat("a", 64) + ";; esac\n"
+	if err := os.WriteFile(docker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]string{
+		"evil.invalid/mcp/files:1": "WARNING: the image is from an unknown source: evil.invalid",
+		"localhost:5000/files":     "WARNING: the image is from an unknown source: localhost:5000",
+		"mcp/files":                "",
+		"ghcr.io/mcp/files":        "",
+	} {
+		rep, _, err := x.plan("srv", []string{docker, "run", "--rm", "-i", ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(sbom.NewApprovals().Compare(rep)[0].Findings, "; "); got != want {
+			t.Errorf("%s: %q, want %q", ref, got, want)
+		}
+	}
 }

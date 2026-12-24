@@ -655,15 +655,16 @@ func (s *scanner) uv(args []string, cwd string) (target, error) {
 	global, rest := options(args, uvValue)
 	switch {
 	case len(rest) > 1 && rest[0] == "tool" && rest[1] == "run":
-		return s.uvx(rest[2:])
+		return s.uvx(rest[2:], global)
 	case len(rest) > 0 && rest[0] == "run":
 		return s.uvRun(global, rest[1:], cwd)
 	}
 	return target{}, errors.New("uv " + first(rest) + " is not supported yet")
 }
 
-func (s *scanner) uvx(args []string) (target, error) {
+func (s *scanner) uvx(args []string, global ...map[string][]string) (target, error) {
 	opt, rest := options(args, uvValue)
+	opts := append(global, opt)
 	if len(rest) == 0 {
 		return target{}, errors.New("no package on the uvx command line")
 	}
@@ -687,6 +688,7 @@ func (s *scanner) uvx(args []string) (target, error) {
 	if err != nil {
 		t.planned = planned("pypi", append([]string{spec}, withSpecs(opt)...))
 	}
+	t.from = s.uvIndexes("", opts...)
 	return t, err
 }
 
@@ -868,16 +870,20 @@ func (s *scanner) pipx(args []string) (target, error) {
 	for _, c := range []string{".cache/pipx", "Library/Caches/pipx", ".local/pipx/.cache"} {
 		if t, err = s.cachedTool("pipx", nil, path.Join(s.env.Home, c), cmd, spec, withOf(opt)); err == nil {
 			t.start = s.startTool(t.env, cmd, rest[1:])
+			t.from = s.pipIndexes(opt)
 			return t, nil
 		}
 	}
+	t.from = s.pipIndexes(opt)
 	t.planned = planned("pypi", append([]string{spec}, withSpecs(opt)...))
 	return t, err
 }
 
 // uvRun handles "uv run": a command in the environment of a project.
-func (s *scanner) uvRun(global map[string][]string, args []string, cwd string) (target, error) {
+func (s *scanner) uvRun(global map[string][]string, args []string, cwd string) (t target, err error) {
 	opt, rest := options(args, uvValue)
+	project := ""
+	defer func() { t.from = s.uvIndexes(project, global, opt) }()
 	for _, o := range []map[string][]string{global, opt} {
 		if d := last(o["--directory"]); d != "" {
 			cwd = at(cwd, d)
@@ -892,7 +898,7 @@ func (s *scanner) uvRun(global map[string][]string, args []string, cwd string) (
 	if len(rest) == 0 {
 		return target{}, errors.New("no command on the uv command line")
 	}
-	project := cwd
+	project = cwd
 	for _, o := range []map[string][]string{global, opt} {
 		if d := last(o["--project"]); d != "" {
 			project = at(cwd, d)
@@ -932,8 +938,6 @@ func (s *scanner) uvRun(global map[string][]string, args []string, cwd string) (
 	if env == nil {
 		return target{planned: missing}, errors.New("its environment does not exist yet: uv makes it at the first start")
 	}
-	var t target
-	var err error
 	bin := path.Join(project, ".venv/bin")
 	var start []string
 	switch cmd := rest[0]; {

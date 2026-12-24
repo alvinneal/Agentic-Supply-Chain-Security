@@ -323,7 +323,7 @@ func (g *guard) planContainer(v sbom.Server) (*sbom.Report, *launch, error) {
 	image := &sbom.Package{Type: "oci", Name: c.ref, Dir: "image:" + c.ref, ImageID: c.id}
 	program := &sbom.Package{Type: "program", Name: real, Dir: real, Fingerprint: sum}
 	rep := &sbom.Report{Packages: map[string]*sbom.Package{image.Dir: image, program.Dir: program},
-		Results: []sbom.Result{{Server: v, Resolved: true, Roots: []string{image.Dir}, Packages: []string{image.Dir, program.Dir}}}}
+		Results: []sbom.Result{{Server: v, Resolved: true, Roots: []string{image.Dir}, Packages: []string{image.Dir, program.Dir}, Notes: sbom.ImageNotes(c.ref)}}}
 	return rep, &launch{Launch: &sbom.Launch{Argv: []string{c.program}}, box: c}, nil
 }
 

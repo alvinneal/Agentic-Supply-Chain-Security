@@ -71,6 +71,38 @@ malware: pin a good one before you start the server.
 With `--json` the findings are part of the CycloneDX file. A database that is
 missing is reported as a gap; one that is damaged is an error.
 
+### Look-alike names and unknown sources
+
+This is always checked, without the network, also for servers that are not
+downloaded yet. A **WARNING** says that
+
+- a package is called almost like a well-known one: a letter more, less, changed
+  or swapped (`expresss`), other separators (`crossenv`), or without the scope of
+  the original (`postmark-mcp` instead of `@activecampaign/postmark-mcp`)
+- a package, image or plugin was downloaded from an address that is not a
+  well-known registry or code host, or without encryption
+- a command line, a settings file (`.npmrc`, `uv.toml`, `pip.conf`, `uv.lock`) or a
+  variable such as `UV_INDEX_URL` tells the installer to use such an address
+
+Packages straight from a code host such as GitHub are pointed out too, because lists
+of known malware do not cover them. Only the host of an address is shown, never a
+password in it.
+
+`agentguard approve` shows these warnings before it asks, and nothing starts
+without your approval. After that they are not repeated, but if an update brings a
+new one, the server does not start. If your company has its own registry, you
+approve it once for each server. Limits:
+
+- Only names in `sbom/known/` are protected: about 8,400 npm and 1,300 Python names
+  that are used a lot. Container images and plugins are not compared.
+- Names with a word added, such as `express-helper`, are not reported: thousands of
+  harmless packages are called like that.
+- Some harmless packages do have such a name: of 14,680 less popular npm packages,
+  0.8% get a warning.
+- A well-known registry holds malware too. This only says where something is from.
+- Installers do not record where a Python package came from. For those, only the
+  settings are checked as they are now.
+
 ### Look for suspicious code
 
 ```sh
@@ -393,7 +425,8 @@ add-on with gaps `incomplete`. Details CycloneDX has no field for are properties
   presence is reported as a gap
 - RPM packages, and images whose layers are compressed with zstd
 - tell which Python packages came from another index than PyPI: installers do
-  not record it, so the package URL assumes PyPI
+  not record it, so the package URL assumes PyPI, and there is only a warning if
+  the settings name another index
 - check Python's compiled files (`__pycache__`). Someone who can edit an
   installed file can also edit the list of hashes next to it; comparing
   fingerprints over time finds that, one scan does not
@@ -419,6 +452,8 @@ An SBOM says what is there. It does not say that it is safe.
 - `sbom/`: the library. `Scan` takes a list of servers and a read-only file
   system with the same methods as Thrianta's `fsview.FS`. `FindAddons` and
   `ScanAddons` do the same for add-ons.
+- `sbom/known/`: names that others imitate. "!" marks those that are protected; the
+  others are only known to be harmless. Add a name to stop a false alarm.
 - `cmd/agentsbom/`: the command that reports. It never starts anything.
 - `cmd/agentguard/`: the command that starts servers and agents, with the
   sandboxes, and keeps, compares and restores versions of servers. Set
