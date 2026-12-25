@@ -216,7 +216,9 @@ What a server can do in the sandbox:
 read, and reach programs on this computer. Values of variables are never stored.
 
 `agentguard stop NAME` or `stop --all` ends running servers within three seconds
-and keeps them from starting until `agentguard resume`, which asks you. Starts,
+and keeps them from starting until `agentguard resume`, which asks you. `--all`
+includes agents. A server that runs is ended by itself if one of its packages
+becomes known as malware: the list is brought up to date every six hours. Starts,
 refusals and stops are recorded in `~/.local/state/agentsbom/launch.log`.
 
 #### The list of known malware
@@ -236,8 +238,7 @@ installed. The same list is used by `approve` and `start`.
   `agentguard update --all` replaces it.
 - If an entry was a mistake, OSV withdraws it and the server starts again. There is
   no way to start known malware anyway.
-- The list only holds what someone reported. It is checked at a start: a server that
-  runs already goes on until its next start.
+- The list only holds what someone reported.
 - For a container, the packages are written down when you approve it. One approved
   before this existed has to be approved again to be checked.
 
@@ -294,6 +295,35 @@ before you have seen them. The approvals are the same as those of
 - The agent's own memory (`MEMORY.md`) changes all the time, so it is only counted.
 - The program of the agent itself, and the MCP servers in its settings, are not
   part of this. Start servers with `agentguard run`.
+
+#### Stop an agent, or a single plugin
+
+```sh
+./agentguard stop claude              # ends it with everything it started
+./agentguard resume claude            # let it start again; asks you
+./agentguard stop --plugin NAME       # takes one plugin, extension or skill away
+./agentguard resume --plugin NAME     # puts it back; asks you
+```
+
+A watcher runs beside each agent that was started with `agentguard start`. It notes
+which programs the agent starts, so `stop` also ends those that run in the
+background. They get five seconds to end by themselves. If a plugin brings a server
+that becomes known as malware, the watcher ends the agent, and it does not start
+again until that plugin is gone.
+
+`stop --plugin` moves the folder of the plugin aside, so that no agent can load it,
+and ends the programs that agents started from it. The next start goes on without it
+and without a question. If an update brings it back, the agent does not start.
+Limits:
+
+- An agent that runs keeps what it has already read: the text of a skill, hooks that
+  are plain commands, and servers a plugin starts with `npx` or `uvx`. Stop the agent
+  too, to be sure.
+- Only agents started through `agentguard` are found.
+- A program that leaves its process group, and whose parent ends, within three
+  seconds of its start can be missed.
+- An agent and its plugins run with your rights, so a malicious one can end the
+  watcher or change its notes. Only a sandbox around the agent prevents that.
 
 #### See what an update changed, and go back
 

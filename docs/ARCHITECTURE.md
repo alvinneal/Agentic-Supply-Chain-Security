@@ -72,6 +72,8 @@ cmd/agentguard/      the blocking program
   box_other.go       other systems: refuses to start anything
   docker.go          servers given as "docker run"
   agent.go           "start": checks an agent's add-ons, then becomes the agent
+  stop.go            kill switch for running agents and plugins, malware found later
+  proc_*.go          the programs that run
   malware.go         list of known malware: download, update, lookup at every start
   keep.go            copies of approved versions, rollback
   diff.go            what changed, line by line
@@ -289,7 +291,7 @@ sequenceDiagram
         G->>G: check the rights again, look for known malware
         G->>S: start in the sandbox
         loop every 500 ms
-            G->>G: stopped by the kill switch?
+            G->>G: stopped by the kill switch, or known as malware by now?
         end
         S-->>G: ends
         G-->>A: its exit code
@@ -343,8 +345,30 @@ project, and only then replaces itself with the agent (`syscall.Exec`). New or c
 add-ons are shown and asked about; without a terminal it refuses. The agent's own
 `MEMORY.md` changes all the time and is only counted.
 
-The agent is not locked in, and since `agentguard` is gone by then, the kill switch
-does not end it: it only prevents the next start.
+The agent is not locked in. Since `agentguard` becomes the agent, the terminal works as
+without it. Beside it runs a watcher, `agentguard __watch`.
+
+### Ending an agent (`stop.go`)
+
+`keepTrack` writes `agents/NUMBER.json` before the agent starts, and only then looks at
+the kill switch again. So either `stop` finds the file, or the start finds the mark.
+
+`members` decides what belongs to an agent: programs noted before, their children, and
+process groups that one of them began. The watcher runs it every three seconds and
+notes the result, because a program whose parent ended cannot be traced back later. A
+program is named by its number and the time of its start, since numbers are used again.
+The group of the agent itself only counts if the agent began it: else it could be that
+of a script of the user. Environments of programs are never read, as they hold keys.
+
+`endAgent` works from that file, so `stop` also works without the watcher. It asks with
+`SIGTERM`, and after five seconds uses `SIGKILL` until nothing is left.
+
+`watchMalware` serves both servers and agents: it looks every ten minutes whether the
+list has changed, and only then checks again. A list that cannot be read stops new
+starts, but ends nothing that runs.
+
+`stopPlugin` renames the folder into `blocked/`. `withoutBlocked` leaves such add-ons
+out of a scan, and refuses if one is there again.
 
 ## Versions and rollback
 
@@ -373,6 +397,8 @@ Not copied: images (Docker keeps them), servers that use shared Python packages,
 | `~/.local/state/agentsbom/launch.log` | starts, refusals, stops and rollbacks, one JSON object per line |
 | `~/.local/state/agentsbom/servers/NAME/` | the only folder a server can write to by default |
 | `~/.local/state/agentsbom/store/`, `versions/` | copies of approved versions |
+| `~/.local/state/agentsbom/agents/` | agents that run, and what they started |
+| `~/.local/state/agentsbom/blocked/` | plugins that were stopped |
 | `~/.local/state/agentsbom/malware/` | the list of known malware |
 | `~/.local/state/agentsbom/images/` | the packages in approved images |
 | `~/.local/state/agentsbom/replaced/` | what a rollback moved aside |
@@ -417,6 +443,7 @@ AGENTGUARD_DOCKER=1 go test ./cmd/agentguard             # also with the real Do
 | `TestRefuse`, `TestKillSwitch`, `TestPermissions` | what must not start, stopping, rights |
 | `TestRollback`, `TestRollbackAttacks` | restoring, also when folders were swapped for links |
 | `TestMalware...` | malware that becomes known later, and updates that fail or are hostile |
+| `TestStopAgent`, `TestStopPlugin`, `TestMembers` | what is ended and what is not, with programs that detach or ignore signals |
 | `TestStartAgent` | add-ons are checked before the agent starts |
 | `TestLookalike`, `TestSourceNote`, `TestOrigin` | names and sources, up to the approval |
 | `TestAttacks`, `TestHarmless` | the code scan finds known tricks and leaves normal code alone |
@@ -464,7 +491,7 @@ has nine guidelines. This is what the code covers.
 | 3 Containment | sandboxes, containers | a run on real amd64 Linux |
 | 4 Prompts and memory | hashes, scan for hidden text | no line diff for prompts; memory is only counted |
 | 5 Between agents | nothing yet | belongs in a tool gateway |
-| 6 Checks at run time | all files are hashed and known malware is looked up at every start | a server that already runs is not checked again; behaviour is not watched |
+| 6 Checks at run time | all files are hashed and known malware is looked up at every start and while it runs | behaviour is not watched |
 | 7 Pinning, rollback | exact hashes, diff, rollback | no copies of plugins and prompts; rollback is by hand |
-| 8 Kill switch | local servers and containers | running agents, single plugins, remote servers |
+| 8 Kill switch | local servers, containers, agents, single plugins; malware that becomes known later | remote servers; an agent can get around it, as it is not sandboxed |
 | 9 Zero trust | several layers, refusal when in doubt | the agent is not sandboxed; the approvals are not signed |

@@ -158,6 +158,16 @@ func (x *finder) add(kind, name, dir, file, agent string, off bool) (*Addon, boo
 	return a, true
 }
 
+// Folder is the folder that holds a plugin, extension or skill and nothing
+// else, or "" for other kinds.
+func (a *Addon) Folder() string {
+	switch a.Kind {
+	case "plugin", "extension", "skill":
+		return a.Package.root
+	}
+	return ""
+}
+
 func (a *Addon) gap(f string, v ...any)  { a.Gaps = append(a.Gaps, fmt.Sprintf(f, v...)) }
 func (a *Addon) note(f string, v ...any) { a.Notes = append(a.Notes, fmt.Sprintf(f, v...)) }
 

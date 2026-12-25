@@ -44,7 +44,7 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 	if err != nil {
 		return refuse(err.Error())
 	}
-	g.refreshMalware()
+	g.refreshMalware(os.Stderr)
 	rep, err := g.addons()
 	if err != nil {
 		return refuse(err.Error())
@@ -104,20 +104,43 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 	if memory > 0 {
 		fmt.Fprintf(os.Stderr, "agentguard: note: %d files with the agent's own memory are not checked\n", memory)
 	}
+	undo, err := g.keepTrack(name)
+	if err != nil {
+		return refuse("the kill switch would not find it: " + err.Error())
+	}
+	if g.stopped(name) { // in the meantime, when it was not yet known to run
+		undo()
+		return refuse("it is stopped (agentguard resume)")
+	}
 	g.log(name, "started", "")
-	return 0, execAgent(program, argv, os.Environ())
+	if err := execAgent(program, argv, os.Environ()); err != nil {
+		undo()
+		return 0, err
+	}
+	return 0, nil
 }
 
-func (g *guard) addons() (*sbom.Report, error) {
+// here is the environment with the current folder as the project.
+func (g *guard) here() (sbom.Env, error) {
 	env := g.env
 	cwd, err := os.Getwd()
 	if err != nil {
+		return env, err
+	}
+	env.Project, err = filepath.EvalSymlinks(cwd)
+	return env, err
+}
+
+func (g *guard) addons() (*sbom.Report, error) {
+	env, err := g.here()
+	if err != nil {
 		return nil, err
 	}
-	if env.Project, err = filepath.EvalSymlinks(cwd); err != nil {
+	l, err := g.withoutBlocked(sbom.FindAddons(sbom.Host(), env))
+	if err != nil {
 		return nil, err
 	}
-	return sbom.ScanAddons(sbom.Host(), env, sbom.FindAddons(sbom.Host(), env), nil), nil
+	return sbom.ScanAddons(sbom.Host(), env, l, nil), nil
 }
 
 // openAddons returns what an agent uses that is not approved. An agent
@@ -137,6 +160,11 @@ func openAddons(a *sbom.Approvals, rep *sbom.Report, agent string) (open []sbom.
 		switch {
 		case len(s.Malware) > 0:
 			bad = fmt.Sprintf("%s contains known malware (%s)", s.Name, strings.Join(s.Malware, ", "))
+			for _, r := range rep.Results {
+				if v := r.Server; v.Addon != "" && s.Key == "server:"+v.ID {
+					bad = fmt.Sprintf("the add-on %s contains known malware (%s). To take it away: agentguard stop --plugin %s", v.Addon, strings.Join(s.Malware, ", "), v.Addon)
+				}
+			}
 		case s.State == "approved":
 		case s.Kind == "instructions" && own[s.Name]:
 			memory++

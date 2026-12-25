@@ -13,8 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"runtime"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,8 +28,8 @@ const usage = `agentguard: start MCP servers only as you approved them, in a san
 Usage:
   agentguard approve [options] NAME -- COMMAND ARGS...
   agentguard run NAME -- COMMAND ARGS...
-  agentguard stop NAME | --all
-  agentguard resume NAME | --all
+  agentguard stop NAME | AGENT | --all | --plugin PLUGIN
+  agentguard resume NAME | AGENT | --all | --plugin PLUGIN
   agentguard versions NAME
   agentguard diff NAME [NUMBER] [-- COMMAND ARGS...]
   agentguard rollback NAME [NUMBER]
@@ -41,7 +39,9 @@ Usage:
   approve   show what the command would start and ask you to accept it
   run       check that nothing has changed since, then start it. Put this into
             the agent's settings in place of the command
-  stop      end it if it is running, and do not let it start again
+  stop      end it if it is running, and do not let it start again. An agent, such
+            as claude, is ended with all it started. A plugin, extension or
+            skill is moved aside
   resume    let it start again
   versions  list the approved versions of which a copy is kept
   diff      show the lines that changed since a version: in its folders, or in
@@ -138,7 +138,18 @@ func (g *guard) do(args []string) (int, error) {
 			return 0, g.approve(f.Arg(0), f.Args()[2:], p, osv)
 		}
 		return g.run(f.Arg(0), f.Args()[2:])
+	case watching:
+		if len(args) != 2 {
+			return 0, errUsage
+		}
+		return 0, g.watch(args[1])
 	case "stop", "resume":
+		if len(args) == 3 && args[1] == "--plugin" && args[2] != "" {
+			if args[0] == "stop" {
+				return 0, g.stopPlugin(args[2])
+			}
+			return 0, g.resumePlugin(args[2])
+		}
 		if len(args) != 2 || args[1] != "--all" && !nameRE.MatchString(args[1]) {
 			return 0, errUsage
 		}
@@ -219,7 +230,7 @@ func (g *guard) examine(name string, argv []string) (*sbom.Report, *launch, *sbo
 func (g *guard) approvals() string { return filepath.Join(g.config, "approvals.json") }
 
 func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv string) error {
-	g.refreshMalware()
+	g.refreshMalware(os.Stderr)
 	rep, l, _, _, err := g.examine(name, argv)
 	if err != nil {
 		return err
@@ -486,7 +497,7 @@ func (g *guard) run(name string, argv []string) (int, error) {
 	if g.stopped(name) {
 		return refuse("it is stopped (agentguard resume)")
 	}
-	g.refreshMalware() // before the files are looked at, as it can take a while
+	g.refreshMalware(os.Stderr) // before the files are looked at, as it can take a while
 	rep, l, _, s, err := g.examine(name, argv)
 	if err != nil {
 		return refuse(err.Error())
@@ -500,10 +511,16 @@ func (g *guard) run(name string, argv []string) (int, error) {
 		return refuse(err.Error())
 	}
 	// What was harmless as far as anyone knew can be known malware today.
-	notes, err := g.checkMalware(rep)
-	if err == nil && l.box != nil {
-		notes, err = g.checkImage(l.box.id)
+	var notes []string
+	check := func() (err error) {
+		if l.box != nil {
+			notes, err = g.checkImage(l.box.id)
+		} else {
+			notes, err = g.checkMalware(rep)
+		}
+		return err
 	}
+	err = check()
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -519,11 +536,8 @@ func (g *guard) run(name string, argv []string) (int, error) {
 	if err != nil {
 		return refuse(err.Error())
 	}
-	// This program stays as long as the server does. The zip package keeps the
-	// malware list until the second collection.
-	runtime.GC()
-	debug.FreeOSMemory()
-	return g.supervise(name, b)
+	freeMemory() // this program stays as long as the server does
+	return g.supervise(name, b, g.watchMalware(check))
 }
 
 // box is everything the sandbox needs to know.
@@ -628,7 +642,7 @@ func keepFiles() error {
 	return nil
 }
 
-func (g *guard) supervise(name string, b *box) (int, error) {
+func (g *guard) supervise(name string, b *box, malware <-chan error) (int, error) {
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	err := keepFiles()
@@ -684,6 +698,9 @@ func (g *guard) supervise(name string, b *box) (int, error) {
 			return code, nil
 		case s := <-signals:
 			return end(s.String())
+		case err := <-malware:
+			fmt.Fprintf(os.Stderr, "agentguard: %s was stopped: %s\n", name, dialog.Clean(err.Error()))
+			return end(err.Error())
 		case <-tick.C:
 			if g.stopped(name) {
 				fmt.Fprintf(os.Stderr, "agentguard: %s was stopped\n", name)
@@ -715,7 +732,7 @@ func (g *guard) mark(name string) error {
 func (g *guard) kill(name string, stop bool) error {
 	what, file := name, name
 	if name == "--all" {
-		what, file = "every server", all
+		what, file = "every server and agent", all
 	}
 	file = g.stopFile(file)
 	if stop {
@@ -723,8 +740,15 @@ func (g *guard) kill(name string, stop bool) error {
 			return err
 		}
 		g.log(what, "stopped", "")
+		n, agentErr := g.endAgents(filepath.Base(file))
+		if n > 0 {
+			fmt.Fprintf(g.out, "%d running agents ended.\n", n)
+		}
 		if err := g.stopContainers(filepath.Base(file)); err != nil {
-			return fmt.Errorf("%s will not start again, but a container may still run: %w", what, err)
+			return errors.Join(agentErr, fmt.Errorf("%s will not start again, but a container may still run: %w", what, err))
+		}
+		if agentErr != nil {
+			return fmt.Errorf("%s will not start again, but an agent may still run: %w", what, agentErr)
 		}
 		fmt.Fprintf(g.out, "%s is stopped and will not start again until: agentguard resume %s\n", what, name)
 		return nil

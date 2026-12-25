@@ -23,7 +23,22 @@ import (
 // The test program is also the server that is started, and a hostile one.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
+		if os.Getenv("AGENTGUARD_TEST_FAST") != "" {
+			trackEvery, malwareEvery, patience = 100*time.Millisecond, 200*time.Millisecond, time.Second
+		}
+		if b, _ := os.ReadFile(os.Args[1]); string(b) == "#!/usr/bin/env node\nwait()" {
+			time.Sleep(time.Minute)
+		}
 		switch os.Args[1] {
+		case "guard":
+			os.Args = os.Args[1:]
+			main()
+		case watching:
+			main()
+		case "agent":
+			beAgent(os.Args[2])
+		case "live":
+			live(os.Args[2:])
 		case boxed:
 			fail(enterBox())
 		case "attack":
