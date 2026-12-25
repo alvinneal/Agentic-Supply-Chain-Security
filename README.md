@@ -189,8 +189,15 @@ Then replace the command in the agent's settings, with the full path of
 {"command": "/path/to/agentguard", "args": ["run", "pdf", "--", "npx", "-y", "@modelcontextprotocol/server-pdf", "--stdio"]}
 ```
 
-At every start it hashes all files again and refuses if anything is new, changed,
-not downloaded, not fully checkable or stopped, if the approvals are damaged, if
+Get the list of known malware once:
+
+```sh
+./agentguard update
+```
+
+At every start it looks the server's npm and Python packages up in that list, so a
+package that is reported after you approved it does not start again. It also hashes
+all files again and refuses if anything is new, changed, not downloaded, not fully checkable or stopped, if the approvals are damaged, if
 the sandbox cannot be set up, or if it runs as root. It starts the checked files
 directly, without `npx` or `uvx`, which could fetch others. To update a server,
 start its command once by yourself and approve the result.
@@ -211,6 +218,28 @@ read, and reach programs on this computer. Values of variables are never stored.
 `agentguard stop NAME` or `stop --all` ends running servers within three seconds
 and keeps them from starting until `agentguard resume`, which asks you. Starts,
 refusals and stops are recorded in `~/.local/state/agentsbom/launch.log`.
+
+#### The list of known malware
+
+`agentguard update` downloads the [OSV](https://osv.dev) databases for npm and
+Python (270 MB) and keeps only what they say about malware (80 MB). From then on a
+start brings a list that is older than six hours up to date itself. That loads only
+what changed, takes at most five seconds, and the start goes on if it fails.
+`agentguard` never asks for a package by name, so nobody learns what you have
+installed. The same list is used by `approve` and `start`.
+
+- Without a list, servers start with a warning. `agentguard` does not use the
+  network before you ran `update` once.
+- Without a network, the last list counts. If it is older than a day, each start
+  tells you its date. The messages are in the agent's log of the server.
+- With a list that is damaged or cannot be read, nothing that needs it starts.
+  `agentguard update --all` replaces it.
+- If an entry was a mistake, OSV withdraws it and the server starts again. There is
+  no way to start known malware anyway.
+- The list only holds what someone reported. It is checked at a start: a server that
+  runs already goes on until its next start.
+- For a container, the packages are written down when you approve it. One approved
+  before this existed has to be approved again to be checked.
 
 #### Servers in containers
 
@@ -319,7 +348,7 @@ On Linux it uses Landlock and seccomp, on macOS `sandbox-exec`. Limits:
   approvals, the log, the copies, or a file between the check and the start.
 - Python's own standard library, and other packages of a Python that several
   programs share, can be read by the server but are not hashed.
-- Known malware is looked up when you approve, not at each start. Run
+- Known vulnerabilities are looked up when you approve, not at each start. Run
   `agentsbom --check --osv` for what became known later.
 - Folders shared from macOS into a Docker container do not work with Landlock:
   a server in one fails to start.

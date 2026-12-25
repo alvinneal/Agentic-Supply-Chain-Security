@@ -13,6 +13,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +36,7 @@ Usage:
   agentguard diff NAME [NUMBER] [-- COMMAND ARGS...]
   agentguard rollback NAME [NUMBER]
   agentguard start [--osv DIR] AGENT ARGS...
+  agentguard update [--all]
 
   approve   show what the command would start and ask you to accept it
   run       check that nothing has changed since, then start it. Put this into
@@ -47,6 +50,9 @@ Usage:
             it replaces is moved aside, not deleted
   start     start an agent, such as claude, only if its plugins, hooks, skills and
             instruction files are as you approved them. It asks about others
+  update    get the list of known malware, which every start is checked against.
+            The first time this is a large download, later only what changed;
+            starts then keep it up to date themselves. --all gets it all again
 
 Options of approve. Without any, a server can read its own files and the
 system's, write to a folder of its own, and has no network:
@@ -54,7 +60,7 @@ system's, write to a folder of its own, and has no network:
   --read DIR    let it read this folder or file (repeatable)
   --write DIR   let it read and change this folder (repeatable)
   --env NAME    pass on this environment variable (repeatable)
-  --osv DIR     look for known malware and vulnerabilities (see agentsbom)
+  --osv DIR     look for known vulnerabilities as well (see agentsbom)
 `
 
 var (
@@ -145,6 +151,11 @@ func (g *guard) do(args []string) (int, error) {
 			return 0, errUsage
 		}
 		return g.startAgent(f.Args(), osv)
+	case "update":
+		if len(args) > 2 || len(args) == 2 && args[1] != "--all" {
+			return 0, errUsage
+		}
+		return 0, g.updateMalware(len(args) == 2)
 	case "versions", "diff", "rollback":
 		if len(args) < 2 || !nameRE.MatchString(args[1]) {
 			return 0, errUsage
@@ -208,6 +219,7 @@ func (g *guard) examine(name string, argv []string) (*sbom.Report, *launch, *sbo
 func (g *guard) approvals() string { return filepath.Join(g.config, "approvals.json") }
 
 func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv string) error {
+	g.refreshMalware()
 	rep, l, _, _, err := g.examine(name, argv)
 	if err != nil {
 		return err
@@ -225,6 +237,10 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	}
 	if err := g.checkPermissions(p, l); err != nil {
 		return err
+	}
+	notes, err := g.checkMalware(inner)
+	if err != nil {
+		return fmt.Errorf("%s cannot be approved: %w", name, err)
 	}
 	if osv != "" {
 		if err := checkOSV(inner, osv); err != nil {
@@ -273,8 +289,11 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 		fmt.Fprintln(w, "\n  (this only finds known tricks, so no warning does not mean harmless)")
 		fmt.Fprintf(w, "  %d packages and programs\n", len(inner.Results[0].Packages))
 		fmt.Fprintf(w, "  it starts: %s\n", dialog.Clean(l.Argv[0]))
+		for _, n := range notes {
+			fmt.Fprintln(w, "  "+dialog.Clean(n))
+		}
 		if c := inner.Checked; c == nil {
-			fmt.Fprintln(w, "  not checked for known malware and vulnerabilities: add --osv for that")
+			fmt.Fprintln(w, "  not checked for known vulnerabilities: add --osv for that")
 		} else {
 			n := map[string]int{}
 			for _, v := range inner.Vulnerabilities {
@@ -319,6 +338,11 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	}
 	if now := a.Compare(rep2)[0]; now.State != "approved" || len(now.Unsure) > 0 {
 		return errors.New("its files changed in the meantime, so nothing was approved: look at it again")
+	}
+	if l.box != nil && imageErr == nil {
+		if err := g.keepImage(l.box.id, inner); err != nil {
+			return err
+		}
 	}
 	if err := dialog.Write(g.approvals(), a); err != nil {
 		return err
@@ -462,7 +486,8 @@ func (g *guard) run(name string, argv []string) (int, error) {
 	if g.stopped(name) {
 		return refuse("it is stopped (agentguard resume)")
 	}
-	_, l, _, s, err := g.examine(name, argv)
+	g.refreshMalware() // before the files are looked at, as it can take a while
+	rep, l, _, s, err := g.examine(name, argv)
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -474,6 +499,17 @@ func (g *guard) run(name string, argv []string) (int, error) {
 	if err := g.checkPermissions(s.Allow, l); err != nil {
 		return refuse(err.Error())
 	}
+	// What was harmless as far as anyone knew can be known malware today.
+	notes, err := g.checkMalware(rep)
+	if err == nil && l.box != nil {
+		notes, err = g.checkImage(l.box.id)
+	}
+	if err != nil {
+		return refuse(err.Error())
+	}
+	for _, n := range notes {
+		fmt.Fprintf(os.Stderr, "agentguard: %s: %s\n", name, dialog.Clean(n))
+	}
 	var b *box
 	if l.box != nil {
 		b, err = g.containerBox(name, l.box, s.Allow)
@@ -483,6 +519,10 @@ func (g *guard) run(name string, argv []string) (int, error) {
 	if err != nil {
 		return refuse(err.Error())
 	}
+	// This program stays as long as the server does. The zip package keeps the
+	// malware list until the second collection.
+	runtime.GC()
+	debug.FreeOSMemory()
 	return g.supervise(name, b)
 }
 

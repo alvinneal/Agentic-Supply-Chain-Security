@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -45,7 +44,26 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 	if err != nil {
 		return refuse(err.Error())
 	}
-	rep, err := g.addons(osv)
+	g.refreshMalware()
+	rep, err := g.addons()
+	if err != nil {
+		return refuse(err.Error())
+	}
+	notes, err := g.lookUpMalware(rep)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	for _, n := range notes {
+		fmt.Fprintf(os.Stderr, "agentguard: %s\n", dialog.Clean(n))
+	}
+	if osv != "" {
+		known := rep.Vulnerabilities
+		if st, err := os.Stat(osv); err != nil || !st.IsDir() {
+			return refuse("the folder for --osv does not exist")
+		}
+		err = checkOSV(rep, osv)
+		rep.Vulnerabilities = append(rep.Vulnerabilities, known...)
+	}
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -61,9 +79,6 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 			for _, s := range open {
 				dialog.ShowStatus(w, s, false)
 			}
-			if osv == "" {
-				fmt.Fprintln(w, "Not checked for known malware: add --osv for that.")
-			}
 		})
 		if err != nil {
 			for _, s := range open {
@@ -75,7 +90,7 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 			return refuse(err.Error())
 		}
 		// Were they changed while the question was on the screen?
-		if rep, err = g.addons(""); err != nil {
+		if rep, err = g.addons(); err != nil {
 			return refuse(err.Error())
 		}
 		if l, _, _ := openAddons(a, rep, agent); len(l) > 0 {
@@ -93,7 +108,7 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 	return 0, execAgent(program, argv, os.Environ())
 }
 
-func (g *guard) addons(osv string) (*sbom.Report, error) {
+func (g *guard) addons() (*sbom.Report, error) {
 	env := g.env
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -102,16 +117,7 @@ func (g *guard) addons(osv string) (*sbom.Report, error) {
 	if env.Project, err = filepath.EvalSymlinks(cwd); err != nil {
 		return nil, err
 	}
-	rep := sbom.ScanAddons(sbom.Host(), env, sbom.FindAddons(sbom.Host(), env), nil)
-	if osv != "" {
-		if st, err := os.Stat(osv); err != nil || !st.IsDir() {
-			return nil, errors.New("the folder for --osv does not exist")
-		}
-		if err := checkOSV(rep, osv); err != nil {
-			return nil, err
-		}
-	}
-	return rep, nil
+	return sbom.ScanAddons(sbom.Host(), env, sbom.FindAddons(sbom.Host(), env), nil), nil
 }
 
 // openAddons returns what an agent uses that is not approved. An agent

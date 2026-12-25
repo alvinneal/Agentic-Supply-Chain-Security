@@ -41,7 +41,7 @@ There are two programs, because reporting and blocking need different rights:
 | Program | Does | Never does |
 |---|---|---|
 | `agentsbom` | reads files, reports, records approvals | use the network, start a program |
-| `agentguard` | starts servers and agents, blocks, stops, restores | start what is not approved |
+| `agentguard` | starts servers and agents, blocks, stops, restores, keeps the malware list | start what is not approved, ask anyone about a package by name |
 
 ```mermaid
 flowchart LR
@@ -72,6 +72,7 @@ cmd/agentguard/      the blocking program
   box_other.go       other systems: refuses to start anything
   docker.go          servers given as "docker run"
   agent.go           "start": checks an agent's add-ons, then becomes the agent
+  malware.go         list of known malware: download, update, lookup at every start
   keep.go            copies of approved versions, rollback
   diff.go            what changed, line by line
 internal/dialog/     reads and writes the approvals file, asks in the terminal
@@ -170,7 +171,7 @@ The most important types:
 |---|---|---|---|
 | look-alike names | `lookalike` | every scan | warning |
 | download source | `sourceNote`, `indexes` | every scan | warning |
-| known malware | `CheckVulnerabilities` | with `--osv` | cannot be approved |
+| known malware | `CheckVulnerabilities` | with `--osv`; in `agentguard` at every approval and start | cannot be approved, does not start |
 | known vulnerabilities | `CheckVulnerabilities` | with `--osv` | shown |
 | suspicious code | `CheckCode` | with `--code`, and when approving with `agentguard` | warning |
 | changed files | `Compare` | `--check` and every start | does not start |
@@ -225,6 +226,23 @@ cannot be read is an error, since skipping it could hide something. Versions are
 each ecosystem (`version.go`). A planned package without an exact version is looked up
 as malware only, and reported as *possible* if just some versions are affected.
 
+### The malware list (`malware.go`)
+
+`agentguard update` writes `malware/npm.zip` and `malware/PyPI.zip`: the `MAL-` records
+of OSV, without what is not needed. They have the form of the OSV databases, so
+`CheckVulnerabilities` reads them too. The time of the file is when it was last
+compared with the source, and the comment of the zip is the time of its newest record.
+
+`changes` reads OSV's `modified_id.csv`, newest first, up to two days before that time,
+and loads the records that are new or changed. Withdrawn records are kept, and ignored
+by the check. If a record cannot be loaded, only the older ones are added and the file
+keeps its old time. So a list never has a hole that is later taken for complete. A list
+is replaced as a whole, by renaming.
+
+`refreshMalware` runs before the files are hashed, so that waiting for the network does
+not lengthen the time between the check and the start. Several servers that start at once
+share one update through a lock. The lookup takes about 0.4 seconds (M5).
+
 ### Suspicious code (`code.go`, `lexer.go`)
 
 `lex` first removes comments, joins split strings and resolves escapes, so that
@@ -261,13 +279,14 @@ sequenceDiagram
     participant S as Server
     A->>G: run NAME -- npx -y some-server
     G->>G: not root, no rollback going on, not stopped
+    G->>G: bring the malware list up to date, if it is old
     G->>L: PlanLaunch: trace and hash everything
     L-->>G: report, and the direct command
     G->>G: compare with the approval
     alt new, changed or not fully checkable
         G-->>A: refused, exit code 3, logged
     else approved
-        G->>G: check the rights again
+        G->>G: check the rights again, look for known malware
         G->>S: start in the sandbox
         loop every 500 ms
             G->>G: stopped by the kill switch?
@@ -354,6 +373,8 @@ Not copied: images (Docker keeps them), servers that use shared Python packages,
 | `~/.local/state/agentsbom/launch.log` | starts, refusals, stops and rollbacks, one JSON object per line |
 | `~/.local/state/agentsbom/servers/NAME/` | the only folder a server can write to by default |
 | `~/.local/state/agentsbom/store/`, `versions/` | copies of approved versions |
+| `~/.local/state/agentsbom/malware/` | the list of known malware |
+| `~/.local/state/agentsbom/images/` | the packages in approved images |
 | `~/.local/state/agentsbom/replaced/` | what a rollback moved aside |
 | `~/.local/state/agentsbom/containers/` | which Docker program started a server's containers |
 | `~/.local/state/agentsbom/locks/` | locks |
@@ -366,7 +387,8 @@ access to these folders.
 **Protects against**
 
 - a server, or a package it loads, that was changed or replaced after the approval
-- known malware, also before its first download, if the OSV data is current
+- known malware, also before its first download and if it becomes known after the
+  approval, if the list is current
 - a malicious server that was approved: without extra rights it has no network, and
   cannot read the home folder. The agent's keys are not passed on, but on macOS a server
   can read them from the agent's own environment
@@ -394,6 +416,7 @@ AGENTGUARD_DOCKER=1 go test ./cmd/agentguard             # also with the real Do
 | `TestContainer` | the same in a real container |
 | `TestRefuse`, `TestKillSwitch`, `TestPermissions` | what must not start, stopping, rights |
 | `TestRollback`, `TestRollbackAttacks` | restoring, also when folders were swapped for links |
+| `TestMalware...` | malware that becomes known later, and updates that fail or are hostile |
 | `TestStartAgent` | add-ons are checked before the agent starts |
 | `TestLookalike`, `TestSourceNote`, `TestOrigin` | names and sources, up to the approval |
 | `TestAttacks`, `TestHarmless` | the code scan finds known tricks and leaves normal code alone |
@@ -441,7 +464,7 @@ has nine guidelines. This is what the code covers.
 | 3 Containment | sandboxes, containers | a run on real amd64 Linux |
 | 4 Prompts and memory | hashes, scan for hidden text | no line diff for prompts; memory is only counted |
 | 5 Between agents | nothing yet | belongs in a tool gateway |
-| 6 Checks at run time | all files are hashed at every start | malware is not looked up at a start; behaviour is not watched |
+| 6 Checks at run time | all files are hashed and known malware is looked up at every start | a server that already runs is not checked again; behaviour is not watched |
 | 7 Pinning, rollback | exact hashes, diff, rollback | no copies of plugins and prompts; rollback is by hand |
 | 8 Kill switch | local servers and containers | running agents, single plugins, remote servers |
 | 9 Zero trust | several layers, refusal when in doubt | the agent is not sandboxed; the approvals are not signed |
