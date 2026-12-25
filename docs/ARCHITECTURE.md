@@ -76,6 +76,7 @@ cmd/agentguard/      the blocking program
   proc_*.go          the programs that run
   malware.go         list of known malware: download, update, lookup at every start
   keep.go            copies of approved versions, rollback
+  addon.go           the same for plugins, skills and instruction files
   diff.go            what changed, line by line
   sign.go            "protect", and signing with ssh-keygen
 internal/dialog/     reads and writes the approvals file, asks in the terminal
@@ -409,7 +410,23 @@ Locks (`flock`) keep this safe: a running server holds a shared lock on its name
 rollback needs that one alone, and the store has a lock of its own.
 
 Not copied: images (Docker keeps them), servers that use shared Python packages,
-`node` and `python`, and add-ons.
+`node` and `python`, and settings files, which can hold passwords.
+
+### Add-ons (`addon.go`)
+
+`Addon.Folders` names the files behind the fingerprints of an add-on, and
+`Folder.Skips` leaves out the same as the fingerprint does. So a restored copy fits its
+approval again. The rest is shared with servers. What differs:
+
+- The name in the store is a hash of the key in the approvals, since that can be a path.
+- `startAgent` copies all newly approved add-ons before it signs, and saves them after
+  the approvals. `tidy` runs once at the end: earlier it would delete files of versions
+  that are not saved yet.
+- Nothing is stopped. If a restore fails half way, the files do not fit the approval,
+  and the next start asks.
+- `pointBack` changes the record of a plugin in Claude Code's `installed_plugins.json`,
+  and leaves the rest of that file as it is. If the agent uses another folder and has no
+  such record, the rollback is refused before anything is changed.
 
 ## Files on disk
 
@@ -472,6 +489,7 @@ AGENTGUARD_DOCKER=1 go test ./cmd/agentguard             # also with the real Do
 | `TestStopAgent`, `TestStopPlugin`, `TestMembers` | what is ended and what is not, with programs that detach or ignore signals |
 | `TestSigned`, `TestSignedAgent`, `TestReadSigned` | forged, swapped and missing signatures, a wrong passphrase, changed copies |
 | `TestSigner`, `TestReadKey` | the format, also with the real `ssh-keygen`; who can change the key |
+| `TestAddon...` | copies, line diff and rollback of plugins, skills and instruction files, with links, damaged copies and signatures |
 | `TestStartAgent` | add-ons are checked before the agent starts |
 | `TestLookalike`, `TestSourceNote`, `TestOrigin` | names and sources, up to the approval |
 | `TestAttacks`, `TestHarmless` | the code scan finds known tricks and leaves normal code alone |
@@ -517,9 +535,9 @@ has nine guidelines. This is what the code covers.
 | 1 Provenance, SBOM | inventory, SBOM, source check | signatures are made by hand and not enforced |
 | 2 Dependency gatekeeping | exact approval, malware lists, look-alike names | publisher signatures are not verified |
 | 3 Containment | sandboxes, containers | a run on real amd64 Linux |
-| 4 Prompts and memory | hashes, scan for hidden text | no line diff for prompts; memory is only counted |
+| 4 Prompts and memory | hashes, scan for hidden text, line diff, rollback | memory is only counted; settings are not shown line by line |
 | 5 Between agents | nothing yet | belongs in a tool gateway |
 | 6 Checks at run time | all files are hashed and known malware is looked up at every start and while it runs | behaviour is not watched |
-| 7 Pinning, rollback | exact hashes, diff, rollback | no copies of plugins and prompts; rollback is by hand |
+| 7 Pinning, rollback | exact hashes, diff, rollback | no copies of settings; rollback is by hand |
 | 8 Kill switch | local servers, containers, agents, single plugins; malware that becomes known later | remote servers; an agent can get around it, as it is not sandboxed |
 | 9 Zero trust | several layers, refusal when in doubt, signed approvals | the agent is not sandboxed; approvals are signed only after `agentguard protect` |

@@ -150,18 +150,18 @@ func (g *guard) text(c *change, side int, e *entry) ([]string, string) {
 }
 
 // showUpdate shows what an update changed, before it is approved.
-func (g *guard) showUpdate(w io.Writer, before *version, l *sbom.Launch, main string) {
+func (g *guard) showUpdate(w io.Writer, before *version, l []sbom.Folder, main, all string) {
 	if before == nil {
 		fmt.Fprintln(w, "  no copy of the approved version is kept, so the changed lines cannot be shown")
 		return
 	}
-	now, err := lookAll(l.Folders, hashOf)
+	now, err := lookAll(l, hashOf)
 	if err != nil || len(now) == 0 {
 		fmt.Fprintln(w, "  the changed lines cannot be shown")
 		return
 	}
 	fmt.Fprintf(w, "Changed since version %d:\n", before.Number)
-	g.showChanges(w, since(before, now, main), promptLines, "; all: agentguard diff NAME -- COMMAND")
+	g.showChanges(w, since(before, now, main), promptLines, "; all: "+all)
 }
 
 func (g *guard) diff(name string, number int, argv []string) error {

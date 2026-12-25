@@ -25,12 +25,17 @@ type Folder struct {
 	Dir  string   `json:"dir"`
 	File string   `json:"file,omitempty"` // only this file in it
 	Skip []string `json:"skip,omitempty"` // what does not belong to the server
+	// Addon leaves out what the fingerprint of an add-on leaves out.
+	Addon bool `json:"addon,omitempty"`
 }
 
 // Skips reports whether a file or folder in it does not belong to the server.
 func (f *Folder) Skips(rel string) bool {
 	if f.File != "" {
 		return rel != f.File
+	}
+	if f.Addon {
+		return skipAddon(rel)
 	}
 	return slices.Contains(f.Skip, rel) || path.Base(rel) == pyCompiled && slices.Contains(f.Skip, pyCompiled)
 }

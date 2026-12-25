@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -33,6 +34,7 @@ Usage:
   agentguard versions NAME
   agentguard diff NAME [NUMBER] [-- COMMAND ARGS...]
   agentguard rollback NAME [NUMBER]
+  agentguard versions | diff | rollback --plugin PLUGIN | --file FILE [NUMBER]
   agentguard start [--osv DIR] AGENT ARGS...
   agentguard update [--all]
   agentguard protect [KEY]
@@ -176,6 +178,9 @@ func (g *guard) do(args []string) (int, error) {
 		}
 		return 0, g.protect(strings.Join(args[1:], ""))
 	case "versions", "diff", "rollback":
+		if len(args) > 2 && (args[1] == "--plugin" || args[1] == "--file") {
+			return 0, g.addonCommand(args[0], args[2], args[3:])
+		}
 		if len(args) < 2 || !nameRE.MatchString(args[1]) {
 			return 0, errUsage
 		}
@@ -192,7 +197,12 @@ func (g *guard) do(args []string) (int, error) {
 		case len(rest) > 0:
 			return 0, errUsage
 		case args[0] == "versions":
-			return 0, g.listVersions(name)
+			l, a, err := g.kept(name)
+			if err != nil {
+				return 0, err
+			}
+			g.listVersions(l, a)
+			return 0, nil
 		case args[0] == "diff":
 			return 0, g.diff(name, number, nil)
 		}
@@ -295,7 +305,7 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 		if l.box != nil {
 			showImage(w, l.box, inner, imageErr)
 		} else if s.State == "changed" {
-			g.showUpdate(w, before, l.Launch, v.Main)
+			g.showUpdate(w, before, l.Folders, v.Main, "agentguard diff NAME -- COMMAND")
 		}
 		strong, files := 0, map[string]bool{}
 		for _, f := range inner.Code {
@@ -386,7 +396,7 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 		return err
 	}
 	if keepErr == nil {
-		keepErr = g.save(name, v, before, entry)
+		keepErr = cmp.Or(g.save(name, v, before, entry), g.tidy())
 	}
 	// What the last version left there must not become part of this one.
 	if err := os.RemoveAll(filepath.Join(g.state, "servers", name, pycache)); err != nil {

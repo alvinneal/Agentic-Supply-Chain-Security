@@ -61,6 +61,7 @@ type Status struct {
 	Malware  []string // IDs, if CheckVulnerabilities found it to be malware
 
 	Allow *Permissions // recorded with the approval
+	Addon *Addon       // nil for a server
 
 	now *Approval
 }
@@ -240,6 +241,7 @@ func (a *Approvals) Compare(rep *Report) []Status {
 		}
 		now.Findings = uniq(now.Findings)
 		add(x.Kind+":"+x.Name, x.Name, x.Kind, x.Agents, now, nil)
+		out[len(out)-1].Addon = x
 	}
 	return out
 }

@@ -78,6 +78,7 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 			fmt.Fprintf(w, "%s would load these, which are new or changed:\n", agent)
 			for _, s := range open {
 				dialog.ShowStatus(w, s, false)
+				g.showAddonUpdate(w, a, s)
 			}
 		})
 		if err != nil {
@@ -86,9 +87,19 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 			}
 			return refuse(fmt.Sprintf("%d of its add-ons are new or changed: %s", len(open), err))
 		}
+		lock, err := g.lockStore()
+		if err != nil {
+			return refuse(err.Error())
+		}
+		defer lock.Close() // starting the agent closes it as well
+		before := map[string]*version{}
+		for _, s := range open {
+			before[s.Key] = g.approvedCopy(a, s.Key)
+		}
 		if err := a.Approve(open, time.Now()); err != nil {
 			return refuse(err.Error())
 		}
+		keep := g.copyAddons(a, open)
 		b, err := g.signed(a)
 		if err != nil {
 			return refuse(err.Error())
@@ -104,6 +115,9 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 			return refuse(err.Error())
 		}
 		g.log(name, "approved", fmt.Sprintf("%d add-ons", len(open)))
+		if err := keep(before); err != nil {
+			fmt.Fprintf(os.Stderr, "agentguard: note: not every copy is kept: %s\n", dialog.Clean(err.Error()))
+		}
 	}
 	if memory > 0 {
 		fmt.Fprintf(os.Stderr, "agentguard: note: %d files with the agent's own memory are not checked\n", memory)

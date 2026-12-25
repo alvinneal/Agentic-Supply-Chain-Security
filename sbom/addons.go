@@ -168,6 +168,24 @@ func (a *Addon) Folder() string {
 	return ""
 }
 
+// Folders is where the files are that its fingerprints cover. Settings are left
+// out: they can hold passwords, and only a part of them is compared.
+func (a *Addon) Folders() []Folder {
+	if a.Kind == "settings" || a.Kind == "model" {
+		return nil
+	}
+	var l []Folder
+	for _, p := range append([]*Package{a.Package}, a.Parts...) {
+		switch {
+		case p.file:
+			l = append(l, Folder{Dir: path.Dir(p.Dir), File: path.Base(p.Dir)})
+		case p.root != "":
+			l = append(l, Folder{Dir: p.root, Addon: true})
+		}
+	}
+	return folders(l)
+}
+
 func (a *Addon) gap(f string, v ...any)  { a.Gaps = append(a.Gaps, fmt.Sprintf(f, v...)) }
 func (a *Addon) note(f string, v ...any) { a.Notes = append(a.Notes, fmt.Sprintf(f, v...)) }
 

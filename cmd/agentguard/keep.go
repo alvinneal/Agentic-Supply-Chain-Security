@@ -38,7 +38,9 @@ type version struct {
 	Key      string            `json:"key"`  // in the approvals
 	Approval *sbom.Approval    `json:"approval"`
 	Folders  []content         `json:"folders"`
-	Programs map[string]string `json:"programs"` // others it needs, such as node, with their hash
+	Programs map[string]string `json:"programs"`          // others it needs, such as node, with their hash
+	Release  string            `json:"release,omitempty"` // of a plugin, as the agent recorded it
+	Commit   string            `json:"commit,omitempty"`
 	sum      string            // SHA-256 of all this as it is in its file
 }
 
@@ -304,7 +306,8 @@ func (g *guard) number(name string, v *version) ([]byte, error) {
 	return b, err
 }
 
-// save keeps a version whose files are in the store, and drops old ones.
+// save keeps a version whose files are in the store, and drops old ones. When
+// all are saved, tidy has to follow.
 func (g *guard) save(name string, v, before *version, b []byte) error {
 	dir := g.versionDir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -331,7 +334,7 @@ func (g *guard) save(name string, v, before *version, b []byte) error {
 			extra--
 		}
 	}
-	return g.tidy()
+	return nil
 }
 
 // tidy deletes files from the store that no version has.
@@ -362,11 +365,7 @@ func (g *guard) tidy() error {
 	return nil
 }
 
-func (g *guard) listVersions(name string) error {
-	l, a, err := g.kept(name)
-	if err != nil {
-		return err
-	}
+func (g *guard) listVersions(l []*version, a *sbom.Approvals) {
 	now := current(l, a)
 	for _, v := range l {
 		n, mark := 0, ""
@@ -378,7 +377,6 @@ func (g *guard) listVersions(name string) error {
 		}
 		fmt.Fprintf(g.out, "%4d  %s  %s, %d files%s\n", v.Number, v.Approval.Approved.Local().Format("2006-01-02 15:04"), dialog.Clean(v.Label), n, mark)
 	}
-	return nil
 }
 
 func (g *guard) kept(name string) ([]*version, *sbom.Approvals, error) {
@@ -447,6 +445,34 @@ func (g *guard) checkPlace(f sbom.Folder) error {
 	return os.Remove(t.Name())
 }
 
+// ready finds out about every problem before anything is changed.
+func (g *guard) ready(v *version) ([]sbom.Folder, error) {
+	var dirs []sbom.Folder
+	good := map[string]bool{"": true}
+	for _, c := range v.Folders {
+		dirs = append(dirs, c.Folder)
+		if err := g.checkPlace(c.Folder); err != nil {
+			return nil, err
+		}
+		for _, e := range c.Files {
+			if good[e.Hash] {
+				continue
+			}
+			f, err := os.Open(filepath.Join(g.storeDir(), e.Hash))
+			if err != nil {
+				return nil, fmt.Errorf("the copy of version %d is not complete", v.Number)
+			}
+			h, err := hashOf(f)
+			f.Close()
+			if err != nil || h != e.Hash {
+				return nil, fmt.Errorf("the copy of version %d is damaged", v.Number)
+			}
+			good[e.Hash] = true
+		}
+	}
+	return dirs, nil
+}
+
 func (g *guard) rollback(name string, number int) error {
 	lock, err := g.lockStore()
 	if err != nil {
@@ -461,29 +487,9 @@ func (g *guard) rollback(name string, number int) error {
 	if err != nil {
 		return err
 	}
-	// Find out about every problem before anything is changed.
-	var dirs []sbom.Folder
-	good := map[string]bool{"": true}
-	for _, c := range v.Folders {
-		dirs = append(dirs, c.Folder)
-		if err := g.checkPlace(c.Folder); err != nil {
-			return err
-		}
-		for _, e := range c.Files {
-			if good[e.Hash] {
-				continue
-			}
-			f, err := os.Open(filepath.Join(g.storeDir(), e.Hash))
-			if err != nil {
-				return fmt.Errorf("the copy of version %d is not complete", v.Number)
-			}
-			h, err := hashOf(f)
-			f.Close()
-			if err != nil || h != e.Hash {
-				return fmt.Errorf("the copy of version %d is damaged", v.Number)
-			}
-			good[e.Hash] = true
-		}
+	dirs, err := g.ready(v)
+	if err != nil {
+		return err
 	}
 	now, err := lookAll(dirs, hashOf)
 	if err != nil {
