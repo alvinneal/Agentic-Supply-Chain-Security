@@ -41,7 +41,7 @@ There are two programs, because reporting and blocking need different rights:
 | Program | Does | Never does |
 |---|---|---|
 | `agentsbom` | reads files, reports, records approvals | use the network, start a program |
-| `agentguard` | starts servers and agents, blocks, stops, restores, keeps the malware list | start what is not approved, ask anyone about a package by name |
+| `agentguard` | starts servers and agents, blocks, stops, restores, keeps the malware list | start what is not approved, ask anyone but npm and PyPI about a package by name, and them only in `approve` |
 
 ```mermaid
 flowchart LR
@@ -75,6 +75,7 @@ cmd/agentguard/      the blocking program
   stop.go            kill switch for running agents and plugins, malware found later
   proc_*.go          the programs that run
   malware.go         list of known malware: download, update, lookup at every start
+  publisher.go       where packages were built, looked up at the approval
   keep.go            copies of approved versions, rollback
   addon.go           the same for plugins, skills and instruction files
   diff.go            what changed, line by line
@@ -82,6 +83,9 @@ cmd/agentguard/      the blocking program
 internal/dialog/     reads and writes the approvals file, asks in the terminal
   signature.go       checks the signature of the approvals
   owner_*.go         who can change a file
+internal/provenance/ checks signed records of npm and PyPI; no network
+  trusted_root.json  the public keys of Sigstore
+  provenancetest/    makes such records for tests, also wrong ones
 sbom/                the library; reads files only
   sbom.go            types, Scan, ScanAddons
   env.go, fs.go      the user's folders; read-only file system
@@ -248,6 +252,32 @@ is replaced as a whole, by renaming.
 `refreshMalware` runs before the files are hashed, so that waiting for the network does
 not lengthen the time between the check and the start. Several servers that start at once
 share one update through a lock. The lookup takes about 0.4 seconds (M5).
+
+### Publishers (`publisher.go`, `internal/provenance`)
+
+A record is a statement about a file, signed with a key that lived for minutes. Its
+certificate names the repository. `provenance` believes it only if
+
+1. Sigstore's log signed a promise to hold this statement, signature and certificate,
+   which gives the time
+2. Sigstore's authority made the certificate, and it was valid at that time
+3. a public list of certificates signed that it holds this one
+4. the certificate's key made the signature
+5. a known build service vouches for the repository: GitHub or GitLab, and for PyPI
+   also a Google account
+
+The repository is read from the certificate, never from what the registry says next to
+it. Then `publisher.go` ties the record to this computer. For the server's own package it
+downloads the archive, compares its hash with the record and its files with those
+installed. For the others it compares npm's lockfile or PyPI's list with the record.
+
+What was found is kept in `Approval.Publishers`, which the signature of the approvals
+covers. A failure of the network changes nothing there.
+
+Limits: the promise of the log is checked, not whether the log kept it. Records of the
+new log of Sigstore (Rekor 2) are reported as not checkable. The files of dependencies
+are not compared with the published ones. `trusted_root.json` has to be renewed when
+Sigstore changes its keys; until then new records are reported as not checkable or not valid.
 
 ### Suspicious code (`code.go`, `lexer.go`)
 
@@ -486,6 +516,8 @@ AGENTGUARD_DOCKER=1 go test ./cmd/agentguard             # also with the real Do
 | `TestRefuse`, `TestKillSwitch`, `TestPermissions` | what must not start, stopping, rights |
 | `TestRollback`, `TestRollbackAttacks` | restoring, also when folders were swapped for links |
 | `TestMalware...` | malware that becomes known later, and updates that fail or are hostile |
+| `TestReal`, `TestForged` | real records of npm and PyPI, also with changed bytes, and forged ones |
+| `TestPublisher...` | a publisher that changes, vanishes or cannot be checked, and changed files |
 | `TestStopAgent`, `TestStopPlugin`, `TestMembers` | what is ended and what is not, with programs that detach or ignore signals |
 | `TestSigned`, `TestSignedAgent`, `TestReadSigned` | forged, swapped and missing signatures, a wrong passphrase, changed copies |
 | `TestSigner`, `TestReadKey` | the format, also with the real `ssh-keygen`; who can change the key |
@@ -532,8 +564,8 @@ has nine guidelines. This is what the code covers.
 
 | Guideline | Covered by | Still open |
 |---|---|---|
-| 1 Provenance, SBOM | inventory, SBOM, source check | signatures are made by hand and not enforced |
-| 2 Dependency gatekeeping | exact approval, malware lists, look-alike names | publisher signatures are not verified |
+| 1 Provenance, SBOM | inventory, SBOM, source check, signed records of where packages were built | many packages have no record; none are checked for plugins and images |
+| 2 Dependency gatekeeping | exact approval, malware lists, look-alike names, warning if the publisher changes | it warns, the user decides |
 | 3 Containment | sandboxes, containers | a run on real amd64 Linux |
 | 4 Prompts and memory | hashes, scan for hidden text, line diff, rollback | memory is only counted; settings are not shown line by line |
 | 5 Between agents | nothing yet | belongs in a tool gateway |

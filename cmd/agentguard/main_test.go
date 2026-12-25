@@ -22,6 +22,7 @@ import (
 
 // The test program is also the server that is started, and a hostile one.
 func TestMain(m *testing.M) {
+	npmRegistry, pypiIndex, pypiFiles = "http://127.0.0.1:1/npm/", "http://127.0.0.1:1/pypi/", "http://127.0.0.1:1/files/"
 	if len(os.Args) > 1 {
 		if os.Getenv("AGENTGUARD_TEST_FAST") != "" {
 			trackEvery, malwareEvery, patience = 100*time.Millisecond, 200*time.Millisecond, time.Second

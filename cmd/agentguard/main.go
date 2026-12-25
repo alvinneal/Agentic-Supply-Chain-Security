@@ -66,6 +66,7 @@ system's, write to a folder of its own, and has no network:
   --write DIR   let it read and change this folder (repeatable)
   --env NAME    pass on this environment variable (repeatable)
   --osv DIR     look for known vulnerabilities as well (see agentsbom)
+  --offline     do not ask npm and PyPI who published its packages
 `
 
 var (
@@ -125,10 +126,11 @@ func (g *guard) do(args []string) (int, error) {
 	case "approve", "run":
 		f := flag.NewFlagSet("", flag.ContinueOnError)
 		f.SetOutput(io.Discard)
-		p, osv := &sbom.Permissions{}, ""
+		p, osv, offline := &sbom.Permissions{}, "", false
 		if args[0] == "approve" {
 			f.BoolVar(&p.Net, "net", false, "")
 			f.StringVar(&osv, "osv", "", "")
+			f.BoolVar(&offline, "offline", false, "")
 			list := func(name string, l *[]string) {
 				f.Func(name, "", func(s string) error { *l = append(*l, s); return nil })
 			}
@@ -140,7 +142,7 @@ func (g *guard) do(args []string) (int, error) {
 			return 0, errUsage
 		}
 		if args[0] == "approve" {
-			return 0, g.approve(f.Arg(0), f.Args()[2:], p, osv)
+			return 0, g.approve(f.Arg(0), f.Args()[2:], p, osv, offline)
 		}
 		return g.run(f.Arg(0), f.Args()[2:])
 	case watching:
@@ -247,8 +249,10 @@ func (g *guard) examine(name string, argv []string) (*sbom.Report, *launch, *sbo
 
 func (g *guard) approvals() string { return filepath.Join(g.config, "approvals.json") }
 
-func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv string) error {
-	g.refreshMalware(os.Stderr)
+func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv string, offline bool) error {
+	if !offline {
+		g.refreshMalware(os.Stderr)
+	}
 	rep, l, _, _, err := g.examine(name, argv)
 	if err != nil {
 		return err
@@ -300,6 +304,18 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 		l0, keepErr = signedOnly(l0, a)
 	}
 	before := current(l0, a)
+	var known map[string][]string
+	if o := a.Items[s.Key]; o != nil {
+		known = o.Publishers
+	}
+	pub := &publishers{lines: []string{"who published its packages is not checked (--offline)"}, known: known}
+	if !offline {
+		root := v.Main
+		if l.box != nil {
+			root = "" // its files are in the image
+		}
+		pub = g.lookUpPublishers(inner, root, known)
+	}
 	err = dialog.Confirm("Let this start as it is now?", func(w io.Writer) {
 		dialog.ShowStatus(w, s, true)
 		if l.box != nil {
@@ -321,7 +337,7 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 		fmt.Fprintln(w, "\n  (this only finds known tricks, so no warning does not mean harmless)")
 		fmt.Fprintf(w, "  %d packages and programs\n", len(inner.Results[0].Packages))
 		fmt.Fprintf(w, "  it starts: %s\n", dialog.Clean(l.Argv[0]))
-		for _, n := range notes {
+		for _, n := range append(pub.lines, notes...) {
 			fmt.Fprintln(w, "  "+dialog.Clean(n))
 		}
 		if c := inner.Checked; c == nil {
@@ -351,6 +367,7 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	if err := a.Approve([]sbom.Status{s}, time.Now()); err != nil {
 		return err
 	}
+	a.Items[s.Key].Publishers = pub.known
 	lock, err := g.lockStore()
 	if err != nil {
 		return err

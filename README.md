@@ -221,17 +221,38 @@ includes agents. A server that runs is ended by itself if one of its packages
 becomes known as malware: the list is brought up to date every six hours. Starts,
 refusals and stops are recorded in `~/.local/state/agentsbom/launch.log`.
 
+#### Who published it
+
+npm and PyPI keep a signed record for many packages of the code repository they were
+built from. If somebody steals the account of a maintainer, the next version usually has
+none, or one that names another repository. `approve` checks the records, shows where
+the server comes from, remembers it, and warns if
+
+- a package that had a record has none any more, or names another repository
+- the record is not valid, or is about other files than those installed
+- the server's own files are not the published ones
+
+These are warnings; you decide. Many good packages have no record, so that alone is only
+noted, unless an earlier version had one. A valid record says where a package was built,
+not that the code there is harmless.
+
+This asks npm and PyPI for the server's packages by name. They are where the packages
+came from, but they learn that you use them now. `--offline` leaves it out, along with
+the update of the malware list. Packages known to come from elsewhere are not asked
+about. Starts never do this. Plugins, skills and the image of a container have no such
+record that is checked.
+
 #### The list of known malware
 
 `agentguard update` downloads the [OSV](https://osv.dev) databases for npm and
 Python (270 MB) and keeps only what they say about malware (80 MB). From then on a
 start brings a list that is older than six hours up to date itself. That loads only
 what changed, takes at most five seconds, and the start goes on if it fails.
-`agentguard` never asks for a package by name, so nobody learns what you have
+This never asks for a package by name, so nobody learns what you have
 installed. The same list is used by `approve` and `start`.
 
-- Without a list, servers start with a warning. `agentguard` does not use the
-  network before you ran `update` once.
+- Without a list, servers start with a warning. No start uses the network before
+  you ran `update` once.
 - Without a network, the last list counts. If it is older than a day, each start
   tells you its date. The messages are in the agent's log of the server.
 - With a list that is damaged or cannot be read, nothing that needs it starts.

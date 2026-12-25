@@ -35,6 +35,9 @@ type Approval struct {
 	Parts map[string][]string `json:"parts"`
 	// Findings are the warnings and gaps the user knew about.
 	Findings []string `json:"findings,omitempty"`
+	// Publishers maps "npm lodash" to the repositories its versions here were
+	// built from, as signed records prove. "" stands for one without a record.
+	Publishers map[string][]string `json:"publishers,omitempty"`
 	// Allow is what agentguard lets a server do that it starts.
 	Allow *Permissions `json:"allow,omitempty"`
 }
@@ -129,6 +132,9 @@ func (a *Approvals) Approve(l []Status, now time.Time) error {
 	for _, s := range l {
 		s.now.Approved = now.UTC().Truncate(time.Second)
 		s.now.Allow = s.Allow
+		if old := a.Items[s.Key]; old != nil { // agentguard finds them out, agentsbom has no network
+			s.now.Publishers = old.Publishers
+		}
 		a.Items[s.Key] = s.now
 	}
 	return nil
