@@ -20,6 +20,9 @@ type Approvals struct {
 	Version int                  `json:"version"`
 	Salt    string               `json:"salt"` // for the hashes of command lines, which can hold a password
 	Items   map[string]*Approval `json:"items"`
+	// Kept are the SHA-256 of agentguard's notes about versions it has copies
+	// of. A signature on the approvals covers them too.
+	Kept []string `json:"kept,omitempty"`
 }
 
 // Approval is one approved server or add-on.
@@ -98,6 +101,14 @@ func ReadApprovals(r io.Reader) (*Approvals, error) {
 		}
 	}
 	return a, nil
+}
+
+// Keep adds a version to Kept.
+// ponytail: never shortened; 65 bytes for each approval.
+func (a *Approvals) Keep(sum string) {
+	if !slices.Contains(a.Kept, sum) {
+		a.Kept = append(a.Kept, sum)
+	}
 }
 
 // Write saves the record as JSON.

@@ -35,6 +35,7 @@ Usage:
   agentguard rollback NAME [NUMBER]
   agentguard start [--osv DIR] AGENT ARGS...
   agentguard update [--all]
+  agentguard protect [KEY]
 
   approve   show what the command would start and ask you to accept it
   run       check that nothing has changed since, then start it. Put this into
@@ -53,6 +54,8 @@ Usage:
   update    get the list of known malware, which every start is checked against.
             The first time this is a large download, later only what changed;
             starts then keep it up to date themselves. --all gets it all again
+  protect   sign the approvals, so that no other program can change them. It makes
+            a key with a passphrase, or uses the SSH key you name (ed25519)
 
 Options of approve. Without any, a server can read its own files and the
 system's, write to a folder of its own, and has no network:
@@ -167,6 +170,11 @@ func (g *guard) do(args []string) (int, error) {
 			return 0, errUsage
 		}
 		return 0, g.updateMalware(len(args) == 2)
+	case "protect":
+		if len(args) > 2 {
+			return 0, errUsage
+		}
+		return 0, g.protect(strings.Join(args[1:], ""))
 	case "versions", "diff", "rollback":
 		if len(args) < 2 || !nameRE.MatchString(args[1]) {
 			return 0, errUsage
@@ -278,6 +286,9 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 		v.Label = l.Argv[0]
 	}
 	l0, keepErr := g.versions(name)
+	if keepErr == nil {
+		l0, keepErr = signedOnly(l0, a)
+	}
 	before := current(l0, a)
 	err = dialog.Confirm("Let this start as it is now?", func(w io.Writer) {
 		dialog.ShowStatus(w, s, true)
@@ -341,6 +352,22 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 	if l.box != nil {
 		keepErr = errors.New("Docker keeps images itself, until you remove them")
 	}
+	var entry []byte
+	if keepErr == nil {
+		v.Approval = a.Items[s.Key]
+		for _, d := range rep.Results[0].Packages {
+			if p := rep.Packages[d]; p.Type == "program" && !slices.ContainsFunc(l.Folders, func(f sbom.Folder) bool { return filepath.Join(f.Dir, f.File) == d }) {
+				v.Programs[d] = p.Fingerprint
+			}
+		}
+		if entry, keepErr = g.number(name, v); keepErr == nil {
+			a.Keep(v.sum)
+		}
+	}
+	b, err := g.signed(a)
+	if err != nil {
+		return err
+	}
 	// Were the files changed while the question was on the screen, or while
 	// they were copied? Only what was shown is approved.
 	rep2, _, err := g.plan(name, argv)
@@ -355,17 +382,11 @@ func (g *guard) approve(name string, argv []string, p *sbom.Permissions, osv str
 			return err
 		}
 	}
-	if err := dialog.Write(g.approvals(), a); err != nil {
+	if err := dialog.Save(g.approvals(), b); err != nil {
 		return err
 	}
 	if keepErr == nil {
-		v.Approval = a.Items[s.Key]
-		for _, d := range rep.Results[0].Packages {
-			if p := rep.Packages[d]; p.Type == "program" && !slices.ContainsFunc(l.Folders, func(f sbom.Folder) bool { return filepath.Join(f.Dir, f.File) == d }) {
-				v.Programs[d] = p.Fingerprint
-			}
-		}
-		keepErr = g.save(name, v, before)
+		keepErr = g.save(name, v, before, entry)
 	}
 	// What the last version left there must not become part of this one.
 	if err := os.RemoveAll(filepath.Join(g.state, "servers", name, pycache)); err != nil {

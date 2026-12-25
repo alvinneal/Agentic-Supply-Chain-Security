@@ -89,6 +89,10 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 		if err := a.Approve(open, time.Now()); err != nil {
 			return refuse(err.Error())
 		}
+		b, err := g.signed(a)
+		if err != nil {
+			return refuse(err.Error())
+		}
 		// Were they changed while the question was on the screen?
 		if rep, err = g.addons(); err != nil {
 			return refuse(err.Error())
@@ -96,7 +100,7 @@ func (g *guard) startAgent(argv []string, osv string) (int, error) {
 		if l, _, _ := openAddons(a, rep, agent); len(l) > 0 {
 			return refuse(l[0].Name + " changed in the meantime, so nothing was approved")
 		}
-		if err := dialog.Write(g.approvals(), a); err != nil {
+		if err := dialog.Save(g.approvals(), b); err != nil {
 			return refuse(err.Error())
 		}
 		g.log(name, "approved", fmt.Sprintf("%d add-ons", len(open)))

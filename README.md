@@ -167,7 +167,7 @@ Known malware cannot be approved. The question is asked in your terminal and not
 on standard input, so an agent cannot approve its own changes by accident or with
 a simple pipe. This is no protection from malware that already runs as you: it
 can fake a terminal or edit `~/.config/agentsbom/approvals.json`. To notice that,
-sign the file as described below and verify it before a check.
+[sign the approvals](#sign-your-approvals).
 
 Memory files such as `MEMORY.md` are expected to change often. They are reported
 all the same, because agents obey them.
@@ -363,6 +363,40 @@ server stays stopped. Limits:
   `.env`, `.npmrc`, `.netrc`, `.pypirc`, `*.pem` and `*.key` are not shown by `diff`.
 - An old version can have known vulnerabilities that a newer one fixed.
 
+#### Sign your approvals
+
+Without this, malware that runs as you could write its own approval into the file.
+
+```sh
+./agentguard protect                  # makes a key with a passphrase, and signs
+./agentguard protect ~/.ssh/id_ed25519     # or uses an SSH key you have
+```
+
+It shows what is approved now and asks whether that is yours. Then it prints a
+command with `sudo` that puts your public key into `/etc/agentguard`, where only an
+administrator can change it. From then on:
+
+- each approval and each rollback asks for the passphrase. Starts do not.
+- approvals without your signature do not count: nothing starts, and `--check` fails.
+- versions to go back to only count if they were there when you signed.
+
+The key must be of the type ed25519, with a passphrase, or on a security key
+(ed25519-sk), which is the strongest: it needs a touch for each signature.
+`agentsbom --approve` cannot sign, so approve with `agentguard`. To turn this off,
+remove your file from `/etc/agentguard` with `sudo`.
+
+It makes tampering visible, but does not stop malware that already runs as you:
+
+- It can go around `agentguard`: start programs itself, or change the agent's
+  settings so that they no longer use it.
+- It can read the passphrase while you type it, or show a fake question. A security
+  key prevents the first.
+- It can put back an older file that you signed, and so undo a later approval.
+- It can replace `agentguard`, unless you install that with `sudo` as well.
+  `protect` prints the commands.
+- The log, the stop marks, the list of known malware and the notes about images are
+  not signed.
+
 #### Limits of the sandbox
 
 The sandbox needs Linux 6.2 or later with Landlock, on amd64 or arm64, or macOS.
@@ -374,8 +408,8 @@ On Linux it uses Landlock and seccomp, on macOS `sandbox-exec`. Limits:
   other programs, which can include keys. It can also leave a process behind that
   the kill switch does not reach; that process stays in the sandbox. Linux
   prevents both.
-- Someone who already runs programs as you, outside the sandbox, can edit the
-  approvals, the log, the copies, or a file between the check and the start.
+- Someone who already runs programs as you, outside the sandbox, can edit the log or
+  a file between the check and the start, and the approvals unless you sign them.
 - Python's own standard library, and other packages of a Python that several
   programs share, can be read by the server but are not hashed.
 - Known vulnerabilities are looked up when you approve, not at each start. Run

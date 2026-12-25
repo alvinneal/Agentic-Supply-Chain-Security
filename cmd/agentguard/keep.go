@@ -39,6 +39,7 @@ type version struct {
 	Approval *sbom.Approval    `json:"approval"`
 	Folders  []content         `json:"folders"`
 	Programs map[string]string `json:"programs"` // others it needs, such as node, with their hash
+	sum      string            // SHA-256 of all this as it is in its file
 }
 
 type content struct {
@@ -227,10 +228,43 @@ func (g *guard) versions(name string) ([]*version, error) {
 		if err != nil || v.Approval == nil || filepath.Base(f) != fmt.Sprintf("%d.json", v.Number) {
 			return nil, fmt.Errorf("the list of a kept version is damaged: %s", f)
 		}
+		v.sum = sumOf(b)
 		out = append(out, v)
 	}
 	slices.SortFunc(out, func(a, b *version) int { return a.Number - b.Number })
 	return out, nil
+}
+
+func sumOf(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// allVersions returns what is kept of all servers.
+func (g *guard) allVersions() ([]*version, error) {
+	names, err := os.ReadDir(filepath.Dir(g.versionDir("x")))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var out []*version
+	for _, n := range names {
+		l, err := g.versions(n.Name())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l...)
+	}
+	return out, nil
+}
+
+// signedOnly leaves out versions that the signature of the approvals does not
+// cover, if there has to be one: somebody else can have changed them.
+func signedOnly(l []*version, a *sbom.Approvals) ([]*version, error) {
+	key, err := dialog.TrustedKey()
+	if err != nil || key == nil {
+		return l, err
+	}
+	return slices.DeleteFunc(l, func(v *version) bool { return !slices.Contains(a.Kept, v.sum) }), nil
 }
 
 func same(a, b any) bool {
@@ -249,12 +283,12 @@ func current(l []*version, a *sbom.Approvals) *version {
 	return nil
 }
 
-// save keeps a version whose files are in the store, and drops old ones.
+// number gives a version its number, and returns what will be in its file.
 // The caller holds the lock of the store since before the files were copied.
-func (g *guard) save(name string, v, before *version) error {
+func (g *guard) number(name string, v *version) ([]byte, error) {
 	l, err := g.versions(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	v.Number = 1
 	if len(l) > 0 {
@@ -266,9 +300,12 @@ func (g *guard) save(name string, v, before *version) error {
 		}
 	}
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
+	v.sum = sumOf(b)
+	return b, err
+}
+
+// save keeps a version whose files are in the store, and drops old ones.
+func (g *guard) save(name string, v, before *version, b []byte) error {
 	dir := g.versionDir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -280,7 +317,8 @@ func (g *guard) save(name string, v, before *version) error {
 	if err := os.Rename(file(v.Number)+".new", file(v.Number)); err != nil {
 		return err
 	}
-	if l, err = g.versions(name); err != nil {
+	l, err := g.versions(name)
+	if err != nil {
 		return err
 	}
 	extra := len(l) - maxVersions
@@ -299,20 +337,14 @@ func (g *guard) save(name string, v, before *version) error {
 // tidy deletes files from the store that no version has.
 func (g *guard) tidy() error {
 	used := map[string]bool{}
-	names, err := os.ReadDir(filepath.Dir(g.versionDir("x")))
+	l, err := g.allVersions()
 	if err != nil {
 		return err
 	}
-	for _, n := range names {
-		l, err := g.versions(n.Name())
-		if err != nil {
-			return err
-		}
-		for _, v := range l {
-			for _, c := range v.Folders {
-				for _, e := range c.Files {
-					used[e.Hash] = true
-				}
+	for _, v := range l {
+		for _, c := range v.Folders {
+			for _, e := range c.Files {
+				used[e.Hash] = true
 			}
 		}
 	}
@@ -355,6 +387,9 @@ func (g *guard) kept(name string) ([]*version, *sbom.Approvals, error) {
 		return nil, nil, err
 	}
 	l, err := g.versions(name)
+	if err == nil {
+		l, err = signedOnly(l, a)
+	}
 	if err == nil && len(l) == 0 {
 		err = fmt.Errorf("no version of %s is kept", name)
 	}
@@ -496,12 +531,18 @@ func (g *guard) rollback(name string, number int) error {
 		return err
 	}
 
+	// Signed before anything is changed, as that can fail.
+	a.Items[v.Key] = v.Approval
+	b, err := g.signed(a)
+	if err != nil {
+		return err
+	}
 	_, err = os.Lstat(g.stopFile(name))
 	wasStopped := err == nil
 	if err := g.mark(name); err != nil {
 		return err
 	}
-	aside, err := g.restore(name, v, dirs)
+	aside, err := g.restore(name, v, dirs, b)
 	if err != nil {
 		g.log(name, "rollback failed", err.Error())
 		return fmt.Errorf("%w. %s stays stopped: try again, or approve it as it is and use agentguard resume", err, name)
@@ -527,7 +568,7 @@ func (g *guard) rollback(name string, number int) error {
 
 // restore puts back the files and then the approval. The server is stopped,
 // and stays so if this fails.
-func (g *guard) restore(name string, v *version, dirs []sbom.Folder) (string, error) {
+func (g *guard) restore(name string, v *version, dirs []sbom.Folder, approvals []byte) (string, error) {
 	// Whoever runs it holds this lock, and ends because it is stopped.
 	running, err := g.lockAlone(name)
 	if err != nil {
@@ -559,12 +600,7 @@ func (g *guard) restore(name string, v *version, dirs []sbom.Folder) (string, er
 	if len(compare(now, v)) > 0 {
 		return "", errors.New("something else is changing the files at the same time")
 	}
-	a, err := dialog.Read(g.approvals())
-	if err != nil {
-		return "", err
-	}
-	a.Items[v.Key] = v.Approval
-	if err := dialog.Write(g.approvals(), a); err != nil {
+	if err := dialog.Save(g.approvals(), approvals); err != nil {
 		return "", err
 	}
 	return aside, os.RemoveAll(filepath.Join(g.state, "servers", name, pycache))

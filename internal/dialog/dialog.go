@@ -3,6 +3,7 @@ package dialog
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -38,11 +39,15 @@ func Read(name string) (*sbom.Approvals, error) {
 	if !st.Mode().IsRegular() || st.Mode().Perm()&0o022 != 0 {
 		return nil, fmt.Errorf("%s can be changed by other users; approvals in it cannot be trusted", name)
 	}
-	return sbom.ReadApprovals(f)
+	b, err := checkSignature(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return sbom.ReadApprovals(bytes.NewReader(b))
 }
 
-// Write replaces the file in one step.
-func Write(name string, a *sbom.Approvals) error {
+// Save replaces the file in one step.
+func Save(name string, b []byte) error {
 	dir := filepath.Dir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -52,7 +57,7 @@ func Write(name string, a *sbom.Approvals) error {
 		return err
 	}
 	defer os.Remove(f.Name()) // nothing is left of it after the rename
-	err = a.Write(f)
+	_, err = f.Write(b)
 	if err == nil {
 		err = f.Sync()
 	}

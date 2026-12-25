@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +44,11 @@ func checkApprovals(out io.Writer, rep *sbom.Report, name string, all bool) erro
 }
 
 func approveAll(out io.Writer, rep *sbom.Report, name string, all, checked bool) error {
+	if key, err := dialog.TrustedKey(); err != nil {
+		return err
+	} else if key != nil { // this program starts no others, so it cannot sign
+		return errors.New("your approvals are signed: approve with agentguard approve, or agentguard start")
+	}
 	a, err := dialog.Read(name)
 	if err != nil {
 		return err
@@ -84,7 +90,11 @@ func approveAll(out io.Writer, rep *sbom.Report, name string, all, checked bool)
 	if err := a.Approve(open, time.Now()); err != nil {
 		return err
 	}
-	if err := dialog.Write(name, a); err != nil {
+	var b bytes.Buffer
+	if err := a.Write(&b); err != nil {
+		return err
+	}
+	if err := dialog.Save(name, b.Bytes()); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%d approved.\n", len(open))

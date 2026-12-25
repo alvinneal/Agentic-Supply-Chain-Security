@@ -77,7 +77,10 @@ cmd/agentguard/      the blocking program
   malware.go         list of known malware: download, update, lookup at every start
   keep.go            copies of approved versions, rollback
   diff.go            what changed, line by line
+  sign.go            "protect", and signing with ssh-keygen
 internal/dialog/     reads and writes the approvals file, asks in the terminal
+  signature.go       checks the signature of the approvals
+  owner_*.go         who can change a file
 sbom/                the library; reads files only
   sbom.go            types, Scan, ScanAddons
   env.go, fs.go      the user's folders; read-only file system
@@ -271,6 +274,26 @@ sign of tampering. A finding that went away needs no new approval.
 `ReadApprovals` treats anything odd as an error. A damaged file must not look like one
 in which nothing was approved yet.
 
+### Signature
+
+`agentguard protect` turns this on. Two things must be out of reach of a program that
+runs as the user: signing, which needs a passphrase or a touch, and the key to check
+against, `/etc/agentguard/UID.pub`. `OnlyWritableBy` looks at that file and every folder
+above it. If the key is there but cannot be read or trusted, nothing starts.
+
+- The signature is in the format of `ssh-keygen -Y sign` and follows the JSON in the
+  same file, so that one rename replaces both.
+- `/usr/bin/ssh-keygen` signs, so this code never sees the secret key. It gets no
+  `SSH_AUTH_SOCK`: an SSH agent would sign for any program without asking.
+- `dialog.Read` checks the signature itself in Go, so no caller can forget it, and
+  `agentsbom` still starts no program.
+- `Kept` lists the SHA-256 of the notes about kept versions, so the signature covers
+  them, and through their hashes the copies too. `signedOnly` leaves out all others.
+- Signing comes before anything is written, and a rollback signs before it changes files.
+
+Not solved: an older signed file can be put back. That needs a counter that the user
+cannot turn back, such as one in a TPM or the Secure Enclave.
+
 ## How agentguard starts a server
 
 ```mermaid
@@ -392,7 +415,9 @@ Not copied: images (Docker keeps them), servers that use shared Python packages,
 
 | Path | Holds |
 |---|---|
-| `~/.config/agentsbom/approvals.json` | what was approved |
+| `~/.config/agentsbom/approvals.json` | what was approved, and the signature |
+| `~/.config/agentsbom/signing_key` | the key to sign with, encrypted, or a link to it |
+| `/etc/agentguard/UID.pub` | the key that is trusted |
 | `~/.config/agentsbom/stopped/` | the kill switch |
 | `~/.local/state/agentsbom/launch.log` | starts, refusals, stops and rollbacks, one JSON object per line |
 | `~/.local/state/agentsbom/servers/NAME/` | the only folder a server can write to by default |
@@ -424,7 +449,8 @@ access to these folders.
 **Does not protect against**
 
 - malware that already runs as the user, outside the sandbox. It can edit the
-  approvals and the log, or swap a file between the check and the start
+  log, swap a file between the check and the start, or go around `agentguard`. It
+  cannot change signed approvals without being noticed
 - what a server does with rights it was given: `--net` is all or nothing
 - servers and agents that are not started through `agentguard`, and remote servers
 - flaws in the kernel, Docker, or the agent itself
@@ -444,6 +470,8 @@ AGENTGUARD_DOCKER=1 go test ./cmd/agentguard             # also with the real Do
 | `TestRollback`, `TestRollbackAttacks` | restoring, also when folders were swapped for links |
 | `TestMalware...` | malware that becomes known later, and updates that fail or are hostile |
 | `TestStopAgent`, `TestStopPlugin`, `TestMembers` | what is ended and what is not, with programs that detach or ignore signals |
+| `TestSigned`, `TestSignedAgent`, `TestReadSigned` | forged, swapped and missing signatures, a wrong passphrase, changed copies |
+| `TestSigner`, `TestReadKey` | the format, also with the real `ssh-keygen`; who can change the key |
 | `TestStartAgent` | add-ons are checked before the agent starts |
 | `TestLookalike`, `TestSourceNote`, `TestOrigin` | names and sources, up to the approval |
 | `TestAttacks`, `TestHarmless` | the code scan finds known tricks and leaves normal code alone |
@@ -494,4 +522,4 @@ has nine guidelines. This is what the code covers.
 | 6 Checks at run time | all files are hashed and known malware is looked up at every start and while it runs | behaviour is not watched |
 | 7 Pinning, rollback | exact hashes, diff, rollback | no copies of plugins and prompts; rollback is by hand |
 | 8 Kill switch | local servers, containers, agents, single plugins; malware that becomes known later | remote servers; an agent can get around it, as it is not sandboxed |
-| 9 Zero trust | several layers, refusal when in doubt | the agent is not sandboxed; the approvals are not signed |
+| 9 Zero trust | several layers, refusal when in doubt, signed approvals | the agent is not sandboxed; approvals are signed only after `agentguard protect` |
